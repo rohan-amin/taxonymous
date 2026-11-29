@@ -251,7 +251,9 @@
 .ws-banner.work,
 .ws-banner.new { background: var(--w-info-bg); color: var(--w-info); }
 
-.ws-viewer { flex: 1; min-height: 0; overflow: auto; padding: 20px; display: flex; flex-direction: column; align-items: center; gap: 16px; }
+.ws-viewer { flex: 1; min-height: 0; overflow: auto; padding: 28px 20px 20px; display: flex; flex-direction: column; align-items: center; gap: 26px; }
+/* each page's number, just above it: a message can say "page 171" and you can find it */
+.ws-pageno { position: absolute; bottom: 100%; left: 0; margin-bottom: 4px; font-size: 12px; line-height: 1.2; color: var(--w-muted); white-space: nowrap; pointer-events: none; }
 .ws-page { position: relative; flex: none; background: #ffffff; box-shadow: var(--w-page-shadow); }
 .ws-page img { display: block; width: 100%; height: 100%; -webkit-user-drag: none; }
 .ws-page.drawing { cursor: crosshair; }

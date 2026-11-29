@@ -216,3 +216,43 @@ def test_a_rotated_page_is_measured_turned(rotation, tmp_path):
     assert outside(page) and clip_to_visible(page)
     assert outside(doc[0]) == [] and doc[0].rotation == rotation
     assert "Partner's share" in doc[0].get_text()
+
+
+def test_a_second_look_reads_again_only_what_changed(corpus, tmp_path, monkeypatch):
+    """A page whose text layer doesn't match what it shows sends the whole document round
+    again (redacted and checked). The pages that come out the same aren't read again:
+    their reads are remembered from the first round. The outcome is the same either way."""
+    import contextlib
+
+    from taxonymous import ocr as ocr_mod
+    h = fake.household(7)
+    reads = []
+    real = ocr_mod._run_all
+
+    def counted(jobs, tsv=False, done=None):
+        jobs = list(jobs)
+        reads.append(len(jobs))
+        return real(jobs, tsv, done)
+
+    monkeypatch.setattr(ocr_mod, "_run_all", counted)
+
+    def run(folder: str):
+        ws = Workspace(tmp_path / folder)
+        ws.init()
+        ws.profile_path.write_text(json.dumps(h.profile()))
+        odd.vector_text(h, tmp_path / "one.pdf")
+        doc = pymupdf.open(tmp_path / "one.pdf")
+        doc.insert_pdf(pymupdf.open(corpus[0] / "w2.pdf"))  # and six pages that need no second look
+        doc.save(ws.inbox / "vector_text.pdf")
+        reads.clear()
+        out = process(ws.inbox / "vector_text.pdf", ws, ProfileMatcher(Profile.load(ws.profile_path)),
+                      Vault(ws.vault_dir / "placeholders.json"), release=False)
+        return out, sum(reads)
+
+    remembered, fewer = run("remembered")
+    monkeypatch.setattr(ocr_mod, "remember", contextlib.nullcontext)
+    forgotten, more = run("forgotten")
+    assert "rebuilt as an image" in remembered.report.notes[0]  # it did take a second look
+    assert remembered.report.passed and forgotten.report.passed
+    assert remembered.result.regions_json() == forgotten.result.regions_json()
+    assert fewer < more, (fewer, more)

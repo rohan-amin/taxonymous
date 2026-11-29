@@ -8,6 +8,7 @@ export interface Issue {
   kind: string;
   page: number | null;
   detail: string;
+  rects?: number[][]; // where on the page OCR still read it (page points)
 }
 
 // what the running job has finished: pages of its current stage, and its place in a Run all
@@ -59,6 +60,7 @@ export interface Report {
   notes?: string[];
   engines?: string[][]; // each page's OCR engines: "Vision", "Tesseract"
   pictures?: number[]; // pages that are pictures: scans, photos, rebuilt pages
+  cleared?: number[]; // pages read with spots you cleared painted out
 }
 
 export interface DocDetail extends DocSummary {
@@ -68,6 +70,7 @@ export interface DocDetail extends DocSummary {
   kept: string[];
   shown: Shown[]; // single boxes left in the clear
   added: { page: number; rect: Rect }[];
+  fine?: { page: number; rect: number[] }[]; // spots you cleared: nothing of yours there
 }
 
 // a folder's merge into one PDF (or parts): queued or running, and how the last one went
@@ -283,6 +286,10 @@ export const api = {
     call("DELETE", `${doc(id)}/redactions?placeholder=${encodeURIComponent(placeholder)}`),
   showOne: (id: string, box: Box) => call("POST", `${doc(id)}/shown`, box),
   unshow: (id: string, index: number) => call("DELETE", `${doc(id)}/shown/${index}`),
+  // a spot the check objected to that holds nothing of yours: checked again without it
+  clearSpot: (id: string, page: number, rect: number[]) =>
+    call("POST", `${doc(id)}/fine`, { page, rect }),
+  unclearSpot: (id: string, index: number) => call("DELETE", `${doc(id)}/fine/${index}`),
   unkeep: (id: string, placeholder: string) =>
     call("DELETE", `${doc(id)}/kept?placeholder=${encodeURIComponent(placeholder)}`),
   verify: (id: string) => call("POST", `${doc(id)}/verify`),

@@ -81,6 +81,9 @@ class Overrides:
     add: list[tuple[int, tuple[float, float, float, float]]] = field(default_factory=list)  # (page, rect)
     # single boxes left in the clear: (page, rect, placeholder)
     show: list[tuple[int, tuple[float, float, float, float], str]] = field(default_factory=list)
+    # spots the check objected to that the reviewer looked at and found none of their details
+    # in (a misread): verification reads the page with them painted out, nothing else
+    fine: list[tuple[int, tuple[float, float, float, float]]] = field(default_factory=list)  # (page, rect)
 
     @classmethod
     def load(cls, path: Path) -> "Overrides":
@@ -88,13 +91,15 @@ class Overrides:
             return cls()
         d = json.loads(Path(path).read_text())
         return cls(set(d.get("keep", [])), [(a["page"], tuple(a["rect"])) for a in d.get("add", [])],
-                   [(a["page"], tuple(a["rect"]), a["placeholder"]) for a in d.get("show", [])])
+                   [(a["page"], tuple(a["rect"]), a["placeholder"]) for a in d.get("show", [])],
+                   [(a["page"], tuple(a["rect"])) for a in d.get("fine", [])])
 
     def save(self, path: Path) -> None:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         add = [{"page": n, "rect": list(r)} for n, r in self.add]
         show = [{"page": n, "rect": list(r), "placeholder": ph} for n, r, ph in self.show]
-        data = {"keep": sorted(self.keep), "add": add, "show": show}
+        fine = [{"page": n, "rect": list(r)} for n, r in self.fine]
+        data = {"keep": sorted(self.keep), "add": add, "show": show, "fine": fine}
         write_json(Path(path), data)
 
     def shown(self, page: int) -> list[pymupdf.Rect]:

@@ -15,6 +15,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import ocr as ocr_mod
 from .detect import ProfileMatcher, pattern_hits
 from .files import write_json
 from .pagetext import PageText
@@ -162,6 +163,12 @@ def process(src: Path, ws: Workspace, matcher: ProfileMatcher, vault: Vault, ocr
             release: bool = True, progress: Progress = NONE) -> Outcome:
     """Redact and verify one file. `release` copies it to ready-to-upload/ when it passes;
     the review UI releases separately, on export."""
+    with ocr_mod.remember():  # a second look reads again only what changed
+        return _process(src, ws, matcher, vault, ocr, release, progress)
+
+
+def _process(src: Path, ws: Workspace, matcher: ProfileMatcher, vault: Vault, ocr: bool,
+             release: bool, progress: Progress) -> Outcome:
     stem = ws.stem(Path(src))
     for old in ws.stale(stem):  # never leave a stale release behind if this run fails
         old.unlink(missing_ok=True)
@@ -245,7 +252,7 @@ def _verify(ws: Workspace, stem: str, matcher: ProfileMatcher, vault: Vault, ove
                      for v in vault.entries[ph]["values"]]
     out = ws.outputs(stem)
     return verify(out["pdf"], matcher, [k for k in known if k.value not in allowed], out["txt"], ocr=ocr,
-                  allowed=allowed, shown=shown, progress=progress, allowed_keys=keys)
+                  allowed=allowed, shown=shown, progress=progress, allowed_keys=keys, fine=overrides.fine)
 
 
 def readable(ws: Workspace, stem: str, vault: Vault, overrides: Overrides, result: Result | None = None,

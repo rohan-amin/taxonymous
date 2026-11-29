@@ -725,3 +725,30 @@ def test_saving_an_unchanged_profile_cleans_nothing_again(corpus, network_attemp
     assert r["changed"] is True and r["processed"] == ["w2"]
     app.state.worker.wait()
     assert ws.outputs("w2")["report"].stat().st_mtime_ns != report_at
+
+
+def test_a_spot_can_be_cleared_and_checked_again(corpus, network_attempts, tmp_path):
+    """Nothing of mine here: the spot is kept with the document's decisions and it's checked
+    again (not cleaned again) with the spot painted out; taking it back checks it again too."""
+    src, _, profile = corpus
+    ws = Workspace(tmp_path)
+    ws.init()
+    ws.profile_path.write_text(json.dumps(profile))
+    shutil.copy(src / "w2.pdf", ws.inbox / "w2.pdf")
+    app = create_app(ws, TOKEN)
+    client = TestClient(app, base_url="http://127.0.0.1", headers={TOKEN_HEADER: TOKEN})
+    client.post("/api/run")
+    app.state.worker.wait()
+    cleaned = ws.outputs("w2")["pdf"].read_bytes()
+    spot = {"page": 3, "rect": [60.0, 300.0, 180.0, 314.0]}
+    assert client.post(f"{W2}/fine", json={"page": 9, "rect": spot["rect"]}).status_code == 400
+    assert client.post(f"{W2}/fine", json=spot).status_code == 202
+    app.state.worker.wait()
+    detail = client.get(W2).json()
+    assert detail["fine"] == [spot] and detail["report"]["cleared"] == [4] and detail["status"] == "passed"
+    assert ws.outputs("w2")["pdf"].read_bytes() == cleaned  # checked again, not cleaned again
+    assert client.delete(f"{W2}/fine/0").status_code == 202
+    app.state.worker.wait()
+    detail = client.get(W2).json()
+    assert detail["fine"] == [] and detail["report"]["cleared"] == []
+    assert client.delete(f"{W2}/fine/0").status_code == 404

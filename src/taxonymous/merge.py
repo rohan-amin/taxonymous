@@ -204,13 +204,16 @@ def _check(ws: Workspace, part: Part, path: Path, matcher: ProfileMatcher, vault
     allowed: set[str] = set()
     keys: list[str] = []
     shown: list[Shown] = []
+    fine: list = []  # the spots you cleared, at their pages here
     at = max(1, -(-len(part.stems) // ROWS))  # 0-based page each document starts on
     for stem in part.stems:
-        a, k, s = readable(ws, stem, vault, Overrides.load(ws.overrides_path(stem)))
+        overrides = Overrides.load(ws.overrides_path(stem))
+        a, k, s = readable(ws, stem, vault, overrides)
+        fine += [(n + at, rect) for n, rect in overrides.fine]
         allowed |= a
         keys += k
         shown += [Shown(x.page + at, x.rect, x.values, x.key, x.more) for x in s]
         with pymupdf.open(ws.outputs(stem)["pdf"]) as doc:
             at += doc.page_count
     return verify(path, matcher, [], ocr=ocr, allowed=allowed, shown=shown, progress=progress,
-                  allowed_keys=keys)
+                  allowed_keys=keys, fine=fine)

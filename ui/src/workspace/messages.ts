@@ -58,7 +58,7 @@ function failed(issues: Issue[]): Plain {
         ? "It's in the text behind the page, which an AI reads even where you can't see it."
         : "It's still in the document's text.";
     return { tone: "look", title: `${cap(what(leak.kind))} may still be readable${onPage(leak)}`,
-             body: `${how} Draw a box over it and it's checked again.` };
+             body: `${how} Choose Show me to see where.` };
   }
   const barcode = issues.find((i) => i.kind === "barcode");
   if (barcode) {
@@ -129,6 +129,10 @@ export function checked(r: Report, redactions: Record<string, number> = {}): [st
   out.push(["No barcodes", "can be scanned."]);
   out.push(["Hidden data removed:", "file details, form fields, comments and attachments."]);
   for (const note of r.notes ?? []) out.push(["", note]);
+  if (r.cleared?.length) {
+    out.push(["You cleared spots", `on page${r.cleared.length === 1 ? "" : "s"} ${r.cleared.join(", ")}: you said none of your details
+      are there, so the check skipped them. Everything else on those pages was checked.`]);
+  }
   return out;
 }
 

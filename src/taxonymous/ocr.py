@@ -7,6 +7,7 @@ segmentation (photos, receipts, scattered boxes). Each read misses things the
 others catch, and redaction uses the union of all of them.
 """
 
+import hashlib
 import io
 import os
 import re
@@ -14,8 +15,9 @@ import shutil
 import subprocess
 import tempfile
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -134,11 +136,61 @@ def tesseract(pic: Picture, psm: str, tsv: bool = False) -> str:
     return proc.stdout.decode("utf-8", errors="replace")
 
 
+_local = threading.local()
+
+
+@contextmanager
+def remember() -> Iterator[None]:
+    """Within it (one document's cleaning, on this thread): a picture is read once by each
+    engine. A second look cleans and checks the whole document again, and most of its pages
+    are the same pixels as the first time: their reads are taken from the first."""
+    outer = getattr(_local, "memo", None)
+    if outer is None:
+        _local.memo = {}
+    try:
+        yield
+    finally:
+        if outer is None:
+            _local.memo = None
+
+
+def memo() -> dict | None:
+    """This thread's remembered reads (`remember`), or None."""
+    return getattr(_local, "memo", None)
+
+
 def run_all(jobs: Iterable[tuple[Picture, str]], tsv: bool = False,
             done: Callable[[int], None] | None = None) -> list[str]:
     """OCR (picture, psm) jobs in parallel, in order; `done(i)` is called as job i finishes.
     `jobs` is pulled as workers free up, so a long document's pages are never all in
-    memory at once (rendering stays on the calling thread)."""
+    memory at once (rendering stays on the calling thread). Inside `remember`, a read made
+    before is given back without reading again."""
+    seen = memo()
+    if seen is None:
+        return _run_all(jobs, tsv, done)
+    got: dict[int, str] = {}
+    sent: list[tuple[int, tuple]] = []  # the reads not made before: (job number, key)
+
+    def new() -> Iterator[tuple[Picture, str]]:
+        for i, (pic, psm) in enumerate(jobs):
+            key = ("ocr", hashlib.sha1(pic.data).digest(), psm, tsv)
+            if key in seen:
+                got[i] = seen[key]
+                if done is not None:
+                    done(i)
+            else:
+                sent.append((i, key))
+                yield pic, psm
+
+    out = _run_all(new(), tsv, (lambda j: done(sent[j][0])) if done is not None else None)
+    for (i, key), text in zip(sent, out, strict=True):
+        got[i] = seen[key] = text
+    return [got[i] for i in range(len(got))]
+
+
+def _run_all(jobs: Iterable[tuple[Picture, str]], tsv: bool = False,
+             done: Callable[[int], None] | None = None) -> list[str]:
+    """The reads themselves (in the browser, the page's: web/engine/bridge.py)."""
     require()
     n = workers()
     slots = threading.BoundedSemaphore(2 * n)

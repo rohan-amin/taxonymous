@@ -292,7 +292,7 @@ function DocView({ summary, hasProfile, zoom, setZoom, scaleNow, side, setSide, 
   onChanged: () => void;
   // what's waiting to be removed (every document's), adding to it (a detail is checked first), and its bar
   pending: Pending[]; onPend: (p: Pending) => Promise<void>; tray: ReactNode;
-  allDone: boolean; onFinish: () => void; finishLabel: string; // all checked: the next step is saving them
+  allDone: boolean; onFinish: () => void; finishLabel: string; // some checked: saving them is the next step
   highlight: Highlight | null; onClearHighlight: () => void; // a profile entry's boxes, outlined
   showName: boolean; // the file name, only while the documents list (which shows it) is hidden
 }) {
@@ -400,17 +400,33 @@ function DocView({ summary, hasProfile, zoom, setZoom, scaleNow, side, setSide, 
     };
   }, [setZoom]);
 
-  // the highlighted entry's boxes in this document, and stepping through them
-  const marks = useMemo(() => (highlight && detail ? detail.regions.filter((r) => highlight.placeholders.includes(r.placeholder))
-    .sort((a, b) => a.page - b.page || a.rect[1] - b.rect[1]) : []), [highlight, detail]);
+  // where the check could still read something (a failed document): each spot, or its page
+  const [leaksOn, setLeaksOn] = useState(false);
+  const leaks = useMemo(() => (detail?.report?.issues ?? [])
+    .filter((i) => ["ocr", "text"].includes(i.check) && i.page)
+    .flatMap((i) => (i.rects?.length ? i.rects : [[0, 0, 0, 0]]).map((rect) => ({ page: i.page! - 1, rect })))
+    .sort((a, b) => a.page - b.page || a.rect[1] - b.rect[1]), [detail]);
+  useEffect(() => { if (!leaks.length) setLeaksOn(false); }, [leaks]);
+  useEffect(() => { if (highlight) setLeaksOn(false); }, [highlight]);
+  // the highlighted entry's boxes in this document, or where the check still reads something,
+  // and stepping through them
+  const marks = useMemo(() => (leaksOn ? leaks : highlight && detail ? detail.regions.filter((r) => highlight.placeholders.includes(r.placeholder))
+    .sort((a, b) => a.page - b.page || a.rect[1] - b.rect[1]) : []), [leaksOn, leaks, highlight, detail]);
   const at = useRef(-1);
+  const [current, setCurrent] = useState(0);  // the mark in view (for clearing one)
+  const [clearing, setClearing] = useState(false);  // asking: nothing of yours in this spot?
   const jump = useCallback((step: number) => {
     const el = viewer.current;
     if (!el || !marks.length) return;
     at.current = (at.current + step + marks.length) % marks.length;
+    setCurrent(at.current);
+    setClearing(false);
     const m = marks[at.current];
     const page = el.querySelector<HTMLElement>(`[data-page="${m.page}"]`);
-    if (page) el.scrollTo({ top: page.offsetTop + m.rect[1] * scaleRef.current - el.clientHeight / 3, behavior: "smooth" });
+    if (!page) return;
+    // measured from the viewer itself (offsetTop counts from whatever ancestor is positioned)
+    const top = el.scrollTop + page.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    el.scrollTo({ top: top + m.rect[1] * scaleRef.current - el.clientHeight / 3, behavior: "smooth" });
   }, [marks]);
   useEffect(() => { at.current = -1; if (marks.length) requestAnimationFrame(() => jump(1)); }, [marks, jump]);
   useEffect(() => { if (highlight) { setPicking(false); setDrawing(false); setPicked(null); } }, [highlight]);
@@ -445,6 +461,14 @@ function DocView({ summary, hasProfile, zoom, setZoom, scaleNow, side, setSide, 
                     <summary>What was checked</summary>
                     <ul>{checked(detail.report, detail.redactions).map(([b, rest]) =>
                       <li key={b + rest}>{b && <strong>{b}</strong>} {rest}</li>)}</ul>
+                    {!!detail.fine?.length && <button type="button" className="wbtn quiet" onClick={async () => {
+                      try {  // the last first: each removal renumbers what comes after it
+                        for (let i = detail.fine!.length - 1; i >= 0; i--) await api.unclearSpot(id, i);
+                        onChanged();
+                      } catch (e) {
+                        setError((e as Error).message);
+                      }
+                    }}>Check the spots you cleared again</button>}
                     <p>Only what's in My profile, and anything shaped like an SSN, is removed. Look the copy over
                       before you share it.</p>
                   </details>
@@ -460,6 +484,9 @@ function DocView({ summary, hasProfile, zoom, setZoom, scaleNow, side, setSide, 
           <div style={{ display: "flex", gap: 6, flex: "none" }}>
             {!processed && hasProfile && summary.status === "new" &&
               <button type="button" className="wbtn" onClick={clean}>Clean this document</button>}
+            {summary.status === "failed" && leaks.length > 0 &&
+              <button type="button" className="wbtn primary" onClick={() => { onClearHighlight(); setSide("redacted"); setLeaksOn(true); }}>
+                Show me</button>}
             {allDone && <button type="button" className="wbtn primary" onClick={onFinish}>{finishLabel}</button>}
           </div>
         </div>
@@ -496,7 +523,36 @@ function DocView({ summary, hasProfile, zoom, setZoom, scaleNow, side, setSide, 
         {error && <div className="ws-banner stop" role="alert"><div><strong>That didn't work</strong><span>{error}</span></div>
           <button type="button" className="wbtn quiet" onClick={() => setError(null)} style={{ marginLeft: "auto" }}>OK</button></div>}
       </div>
-      {marks.length > 0 && highlight && (
+      {marks.length > 0 && leaksOn && (() => {
+        const spot = leaks[current] ?? leaks[0];
+        const located = spot.rect[2] > spot.rect[0];
+        return clearing ? (
+          <div className="ws-hintbar where" role="alertdialog" data-testid="leaks">
+            <span>Skip this spot when checking? Only if none of your details are there: compare it in the Original
+              and the Safe copy. Everything else on page {spot.page + 1} is still checked.</span>
+            <button type="button" className="wbtn primary" onClick={async () => {
+              setClearing(false);
+              try {
+                await api.clearSpot(id, spot.page, spot.rect);
+                onChanged();
+              } catch (e) {
+                setError((e as Error).message);
+              }
+            }}>Skip this spot</button>
+            <button type="button" className="wbtn quiet" onClick={() => setClearing(false)}>Cancel</button>
+          </div>
+        ) : (
+          <div className="ws-hintbar where" role="status" data-testid="leaks">
+            <span>Outlined: where the check could still read your details, on page {spot.page + 1}
+              {leaks.length > 1 ? ` (${current + 1} of ${leaks.length})` : ""}. If it's yours, draw a box over it, then
+              clean again.{located ? "" : " The check couldn't tell where on the page, so look it over."}</span>
+            {located && <button type="button" className="wbtn quiet" onClick={() => setClearing(true)}>Nothing of mine here</button>}
+            {leaks.length > 1 && <button type="button" className="wbtn quiet" onClick={() => jump(1)}>Next ›</button>}
+            <button type="button" className="wbtn quiet" onClick={() => setLeaksOn(false)}>Done</button>
+          </div>
+        );
+      })()}
+      {marks.length > 0 && highlight && !leaksOn && (
         <div className="ws-hintbar where" role="status" data-testid="highlight">
           <span>Outlined: where <strong>{highlight.label}</strong> was removed in this document, {marks.length} box{marks.length === 1 ? "" : "es"}.</span>
           <button type="button" className="wbtn quiet" onClick={() => jump(1)}>Next ›</button>
@@ -546,7 +602,9 @@ function DocView({ summary, hasProfile, zoom, setZoom, scaleNow, side, setSide, 
               <img src={pageImage(id, n, showing, dpi, detail.version)} alt={`${showing === "original" ? "Original" : "Safe copy"}, page ${n + 1}`} draggable={false} />
               {others.map((r, i) => <div key={`o${i}`} className="ws-region mine" style={box(r.rect)} title={`Removed: ${r.kind}`} />)}
               {local.map((r, i) => <div key={`l${i}`} className="ws-local" style={box(r.rect)}>THIS DOC ONLY</div>)}
-              {marks.filter((r) => r.page === n).map((r, i) => <div key={`h${i}`} className="ws-mark" style={box(r.rect)} />)}
+              <span className="ws-pageno" aria-hidden="true">Page {n + 1} of {detail.pages.length}</span>
+              {marks.filter((r) => r.page === n && r.rect[2] > r.rect[0]).map((r, i) =>
+                <div key={`h${i}`} className="ws-mark" style={box(r.rect)} />)}
               {mine.filter((p) => p.page === n).map((p, i) => p.type === "box"
                 ? <div key={`p${i}`} className="ws-local pending" style={box(p.rect)}>THIS DOC ONLY</div>
                 : <div key={`p${i}`} className="ws-pend" style={box(p.rect)} title="Waiting to be removed" />)}
@@ -851,6 +909,9 @@ export function Workspace() {
   const total = docs?.length ?? 0;
   const nChecked = ready.length;
   const allDone = total > 0 && nChecked === total && !pending.length;  // nothing waiting to be removed
+  // saving needn't wait for every document: one still being cleaned, or that didn't pass, holds
+  // back only itself (the summary lists it under Not ready yet)
+  const canSave = nChecked > 0 && !pending.length;
   // the finish, in one place: save the checked copies (after a look at the summary), then find them
   const unsaved = ready.filter((d) => !d.exported).length;
   const copies = (n: number) => `${n} safe cop${n === 1 ? "y" : "ies"}`;
@@ -959,7 +1020,7 @@ export function Workspace() {
             <DocView key={current.id} summary={current} hasProfile={hasProfile} zoom={zoom} setZoom={setZoom}
                      scaleNow={scaleNow}
                      side={side} setSide={setSide}
-                     allDone={allDone} onFinish={finish} finishLabel={finishLabel}
+                     allDone={canSave} onFinish={finish} finishLabel={finishLabel}
                      highlight={highlight} onClearHighlight={() => setHighlight(null)} showName={!leftOpen}
                      onChanged={refresh}
                      pending={pending} onPend={pend}

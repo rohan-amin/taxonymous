@@ -99,6 +99,40 @@ def test_identifier_in_image_pixels_is_only_caught_by_ocr(matcher, corpus, tmp_p
     assert not report.passed and {i.check for i in report.issues} == {"ocr"}
 
 
+def test_a_value_ocr_still_reads_is_reported_with_where_it_is(matcher, corpus, tmp_path):
+    """The reviewer is shown where on the page OCR read it: the number itself, not the
+    label before it (and nothing on a page that passes is read twice)."""
+    ssn = corpus[2]["people"][0]["ssn"]
+    image_only_pdf(tmp_path / "scan.pdf", f"SSN {ssn}")
+    [issue] = verify(tmp_path / "scan.pdf", matcher, []).issues
+    assert issue.check == "ocr" and issue.page == 1 and issue.rects
+    x0, y0, x1, y1 = issue.rects[0]
+    assert 40 < x0 < 70 and 150 < x1 < 220 and 10 < y0 < y1 < 50, issue.rects  # "SSN " is about 45 pt
+
+
+def test_a_spot_the_reviewer_cleared_is_read_painted_out_and_nothing_else(matcher, corpus, tmp_path):
+    """The reviewer looked at the spot and found nothing of theirs (a misread): checked again,
+    that spot is painted out and the page passes. The same number elsewhere on the page is
+    still found: clearing one spot never clears the page."""
+    ssn = corpus[2]["people"][0]["ssn"]
+    scratch = pymupdf.open()
+    page = scratch.new_page(width=400, height=120)
+    page.insert_text((10, 35), f"SSN {ssn}", fontsize=20)
+    page.insert_text((10, 95), f"Again {ssn}", fontsize=20)
+    png = page.get_pixmap(dpi=200).tobytes("png")
+    doc = pymupdf.open()
+    doc.new_page(width=400, height=120).insert_image(pymupdf.Rect(0, 0, 400, 120), stream=png)
+    allow_list(doc)
+    doc.save(tmp_path / "two.pdf")
+    [issue] = verify(tmp_path / "two.pdf", matcher, []).issues
+    assert len(issue.rects) == 2
+    top, bottom = sorted(issue.rects, key=lambda r: r[1])
+    one = verify(tmp_path / "two.pdf", matcher, [], fine=[(0, top)])
+    assert not one.passed and [i.rects for i in one.issues] == [[bottom]] and one.cleared == [1]
+    both = verify(tmp_path / "two.pdf", matcher, [], fine=[(0, top), (0, bottom)])
+    assert both.passed and both.cleared == [1]
+
+
 def _clean_copy(redacted, tmp_path, name="receipt.pdf"):
     _, res = redacted[0][name]
     dest = tmp_path / name

@@ -80,7 +80,8 @@ def _read(pic, psm, tsv=False):
     return _run_all([(pic, psm)], tsv)[0]
 
 
-ocr.run_all, ocr.read, ocr.vision_on, ocr.require = _run_all, _read, (lambda: True), (lambda: None)
+# the reads themselves: ocr.run_all still gives back a read made before in this cleaning
+ocr._run_all, ocr.read, ocr.vision_on, ocr.require = _run_all, _read, (lambda: True), (lambda: None)
 
 
 # ---- the vault, opened: read from the page first (another engine may have named labels since

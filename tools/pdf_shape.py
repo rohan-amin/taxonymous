@@ -2,6 +2,11 @@
 
     uv run python -m tools.pdf_shape FILE.pdf [FILE.pdf ...]
     uv run python -m tools.pdf_shape --ops PAGE FILE.pdf [FILE.pdf ...]
+    uv run python -m tools.pdf_shape --summary FILE.pdf [FILE.pdf ...]
+
+--summary is a few lines on what makes a document slow or quick to clean: its pages with
+text, the pictures that are read by OCR (and how big), barcodes' likely places, and where
+the file's size goes. Counts and sizes only.
 
 --ops prints how one page (1-based PAGE) places its text: the text, position and
 graphics-state operators, with coordinates as they are and every letter and digit inside
@@ -139,7 +144,51 @@ def page_ops(path: Path, number: int) -> list[str]:
     return out
 
 
+def summary(path: Path, label: str) -> list[str]:
+    """What cleaning it costs: pages with text vs. pictures read by OCR (redact.py reads a
+    picture over 36 x 10 points on a text page; a page with no text is a scan)."""
+    doc = pymupdf.open(path)
+    area = Counter()
+    text = scans = drawn = with_pictures = 0
+    pictures, seen, image_bytes = 0, set(), 0
+    for page in doc:
+        has_text = len(page.get_text().strip()) >= 20
+        text += has_text
+        scans += not has_text
+        read = [i for i in page.get_image_info(xrefs=True)
+                if i["bbox"][2] - i["bbox"][0] > 36 and i["bbox"][3] - i["bbox"][1] > 10]
+        if has_text and read:
+            with_pictures += 1
+        pictures += len(read)
+        page_area = page.rect.width * page.rect.height
+        covered = sum((i["bbox"][2] - i["bbox"][0]) * (i["bbox"][3] - i["bbox"][1]) for i in read)
+        drawn += not has_text and covered < 0.5 * page_area  # no text, no scan: its words are shapes
+        for i in read:
+            share = (i["bbox"][2] - i["bbox"][0]) * (i["bbox"][3] - i["bbox"][1]) / page_area
+            kind = ("over half the page" if share > 0.5 else "a tenth to half" if share > 0.1
+                    else "under a tenth")
+            area[kind] += 1
+            if i["xref"] and i["xref"] not in seen:
+                seen.add(i["xref"])
+                image_bytes += len(doc.xref_stream_raw(i["xref"]) or b"")
+    size = path.stat().st_size
+    fonts = sum(len(doc.xref_stream_raw(x) or b"") for x in range(1, doc.xref_length())
+                if doc.xref_get_key(x, "Length1")[0] != "null" or doc.xref_get_key(x, "Subtype")[1] in
+                ("/Type1C", "/CIDFontType0C", "/OpenType"))
+    return [f"{label} · {doc.page_count} pages · {size / 2**20:.1f} MB",
+            f"  {text} pages with text, {scans} without (read as scans); of those, {drawn} have no picture "
+            "of the page: their words are drawn as shapes",
+            f"  {with_pictures} text pages have pictures read by OCR; {pictures} such pictures in all "
+            f"({', '.join(f'{n} {k}' for k, n in area.most_common()) or 'none'})",
+            f"  {len(seen)} different pictures, {image_bytes / 2**20:.1f} MB; fonts {fonts / 2**20:.1f} MB; "
+            f"the rest {(size - image_bytes - fonts) / 2**20:.1f} MB"]
+
+
 if __name__ == "__main__":
+    if sys.argv[1] == "--summary":
+        for i, arg in enumerate(sys.argv[2:]):
+            print("\n".join(summary(Path(arg), f"file {i + 1}")))
+        sys.exit()
     if sys.argv[1] == "--ops":
         for i, arg in enumerate(sys.argv[3:]):
             print(f"=== file {i + 1}, page {sys.argv[2]}")

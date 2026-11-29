@@ -65,6 +65,8 @@ class Issue:
     kind: str  # what leaked: SSN, NAME, metadata, ...
     page: int | None = None
     detail: str = ""
+    # where on the page OCR read it (an OCR leak), in page points: for the reviewer to find it
+    rects: list[list[float]] = field(default_factory=list)
 
 
 @dataclass
@@ -79,6 +81,8 @@ class Report:
     # when OCR is off), and the pages that are pictures (a scan, a photo, a rebuilt page)
     engines: list[list[str]] = field(default_factory=list)
     pictures: list[int] = field(default_factory=list)
+    # 1-based pages read with spots the reviewer cleared painted out
+    cleared: list[int] = field(default_factory=list)
 
     def to_json(self) -> dict:
         return asdict(self)
@@ -319,6 +323,61 @@ def _passes(page: pymupdf.Page, text: str | None = None) -> tuple[str, ...]:
     return ocr_mod.PASSES
 
 
+WHERE_WORDS = 8  # the most OCR words a value is looked for across (an SSN in a form's boxes: 3)
+
+
+PAINT_MARGIN = 2.0  # points around a cleared spot: OCR's boxes sit tight on the letters
+
+
+def _render(page: pymupdf.Page, fine: Iterable = ()) -> pymupdf.Pixmap:
+    """The page as OCR reads it, with the spots the reviewer cleared (page points, unrotated)
+    painted white: whatever else the page shows is still read."""
+    pix = page.get_pixmap(dpi=OCR_DPI, colorspace=pymupdf.csGRAY, alpha=False)
+    scale = pix.width / page.rect.width
+    to_pixels = page.rotation_matrix * pymupdf.Matrix(scale, scale)  # (one number would be a rotation)
+    for rect in fine:
+        m = PAINT_MARGIN
+        spot = ((pymupdf.Rect(rect) + (-m, -m, m, m)) * to_pixels).irect & pix.irect
+        if not spot.is_empty:
+            pix.set_rect(spot, (255,))
+    return pix
+
+
+def _where(page: pymupdf.Page, psms: Iterable[str], scanner: "Scanner", kinds: set[str],
+           fine: Iterable = ()) -> dict[str, list]:
+    """Where on the page OCR reads each kind that failed: the fewest words on one line that
+    the check objects to, by kind, as rectangles in page points (unrotated, as boxes are)."""
+    pix = _render(page, fine)
+    pic = ocr_mod.pixmap_picture(pix)
+    scale = page.rect.width / pix.width
+    out: dict[str, list[pymupdf.Rect]] = {}
+    for tsv in ocr_mod.run_all([(pic, psm) for psm in psms], tsv=True):
+        lines: dict = {}
+        for w in ocr_mod.parse_tsv(tsv):
+            lines.setdefault(w.line, []).append(w)
+        for line in lines.values():
+            spans = []  # (start, end, kind): each the shortest run of words that has it
+            for i in range(len(line)):
+                for j in range(i + 1, min(len(line), i + WHERE_WORDS) + 1):
+                    hit = set(scanner.scan(" ".join(w.text for w in line[i:j]), fuzzy=True)) & kinds
+                    if hit:
+                        spans += [(i, j, k) for k in hit]
+                        break
+            for i, j, k in spans:
+                if any(k == k2 and i <= i2 and j2 <= j and (i2, j2) != (i, j) for i2, j2, k2 in spans):
+                    continue  # a shorter run inside it has it already
+                xs = [c for w in line[i:j] for c in (w.rect[0], w.rect[2])]
+                ys = [c for w in line[i:j] for c in (w.rect[1], w.rect[3])]
+                rect = pymupdf.Rect(min(xs), min(ys), max(xs), max(ys)) * scale * page.derotation_matrix
+                found = out.setdefault(k, [])
+                same = [r for r in found if rect.intersects(r)]  # another engine's read of the same spot
+                for r in same:
+                    found.remove(r)
+                    rect |= r  # both engines' boxes: painting it out must leave neither anything to read
+                found.append(rect)
+    return {k: [[round(c, 1) for c in r] for r in rects] for k, rects in out.items()}
+
+
 def _engines(psms: Iterable[str]) -> list[str]:
     """The engines behind a page's reads, by name."""
     psms = list(psms)
@@ -328,9 +387,15 @@ def _engines(psms: Iterable[str]) -> list[str]:
 
 def verify(pdf: Path, matcher: ProfileMatcher, known: list[Known], txt: Path | None = None,
            ocr: bool = True, allowed: Iterable[str] = (), shown: list[Shown] = (),
-           progress: Progress = NONE, allowed_keys: Iterable[str] = ()) -> Report:
+           progress: Progress = NONE, allowed_keys: Iterable[str] = (),
+           fine: Iterable[tuple[int, Iterable[float]]] = ()) -> Report:
     """`allowed`: values the reviewer left readable everywhere; `allowed_keys` their
-    identities (a person, an account), so the same in any form is not a leak either."""
+    identities (a person, an account), so the same in any form is not a leak either.
+    `fine`: (0-based page, rect) spots the reviewer cleared: OCR reads those pages with
+    them painted out."""
+    cleared: dict[int, list] = {}
+    for n, rect in fine:
+        cleared.setdefault(n, []).append(rect)
     report = Report(pdf=str(pdf), ocr=ocr)
     allowed, allowed_keys = list(allowed), list(allowed_keys)
     scanner = Scanner(matcher, known, allowed, allowed_keys)
@@ -358,7 +423,9 @@ def verify(pdf: Path, matcher: ProfileMatcher, known: list[Known], txt: Path | N
             for page in doc:
                 text = page.get_text()
                 report.issues += [Issue("text", k, page.number + 1) for k in scanner.scan(text)]
-                pix = page.get_pixmap(dpi=OCR_DPI, colorspace=pymupdf.csGRAY, alpha=False)
+                pix = _render(page, cleared.get(page.number, ()))
+                if page.number in cleared:
+                    report.cleared.append(page.number + 1)
                 if barcode.in_pixmap(page, pix):  # one that still reads: whatever it holds is in the file
                     report.issues.append(Issue("structure", "barcode", page.number + 1))
                 if page.get_images():
@@ -382,7 +449,9 @@ def verify(pdf: Path, matcher: ProfileMatcher, known: list[Known], txt: Path | N
                 found = set()
                 for _ in psms:
                     found.update(scanner.scan(next(texts), fuzzy=True))
-                report.issues += [Issue("ocr", k, n) for k in sorted(found)]
+                if found:  # where: read again with positions (only a page that fails)
+                    where = _where(doc[n - 1], psms, scanner, found, cleared.get(n - 1, ()))
+                    report.issues += [Issue("ocr", k, n, rects=where.get(k, [])) for k in sorted(found)]
     except Exception as e:  # anything unexpected is a failure, never a pass
         report.issues.append(Issue("error", type(e).__name__, detail=str(e)[:300]))
     report.passed = not report.issues

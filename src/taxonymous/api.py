@@ -46,6 +46,10 @@ the same browser can't drive it). It makes no outbound connections.
                                                 a detected one is kept in the clear everywhere
                                                 in this document
   DELETE /api/documents/{id}/kept?placeholder=<P>         undo a keep
+  POST   /api/documents/{id}/fine               {"page": n, "rect": [...]} a spot the check objected
+                                                to that holds nothing of yours: checked again
+                                                with it painted out (the rect of an issue's `rects`)
+  DELETE /api/documents/{id}/fine/{index}       undo that
   POST   /api/documents/{id}/shown              {"page": n, "rect": [...]} leave one detected box
                                                 in the clear (the rect of a box in `regions`)
   DELETE /api/documents/{id}/shown/{i}          redact a shown box again (its index in `shown`)
@@ -848,6 +852,33 @@ def create_app(ws: Workspace, token: str, ocr: bool = True, ui_dir: Path | None 
         worker.submit(Job(stem, "process", forget))
         return {"queued": [stem]}
 
+    @app.post("/api/documents/{stem:path}/fine", status_code=202)
+    def clear_spot(stem: str, body: Box):
+        """A spot the check objected to that the reviewer looked at and found nothing of
+        theirs in: the document is checked again with it painted out (nothing is cleaned again)."""
+        _source(ws, stem)
+        report = _read_json(ws.outputs(stem)["report"], None)
+        if report is None:
+            raise HTTPException(409, "it hasn't been checked yet")
+        if not 0 <= body.page < report["pages"]:
+            raise HTTPException(400, "no such page in this document")
+        o = overrides(stem)
+        o.fine.append((body.page, tuple(body.rect)))
+        o.save(ws.overrides_path(stem))
+        worker.submit(Job(stem, "verify"))
+        return {"queued": [stem]}
+
+    @app.delete("/api/documents/{stem:path}/fine/{index}", status_code=202)
+    def unclear_spot(stem: str, index: int):
+        _source(ws, stem)
+        o = overrides(stem)
+        if not 0 <= index < len(o.fine):
+            raise HTTPException(404, "no such cleared spot in this document")
+        del o.fine[index]
+        o.save(ws.overrides_path(stem))
+        worker.submit(Job(stem, "verify"))
+        return {"queued": [stem]}
+
     @app.post("/api/documents/{stem:path}/shown", status_code=202)
     def show_one(stem: str, body: Box):
         _source(ws, stem)
@@ -968,6 +999,7 @@ def create_app(ws: Workspace, token: str, ocr: bool = True, ui_dir: Path | None 
                 "report": _read_json(out["report"], None),
                 "kept": sorted(o.keep),
                 "shown": [{"page": n, "rect": list(r), "placeholder": ph} for n, r, ph in o.show],
+                "fine": [{"page": n, "rect": list(r)} for n, r in o.fine],
                 "added": [{"page": n, "rect": list(r)} for n, r in o.add]}
 
     if ui_dir is not None and (ui_dir / "index.html").exists():
