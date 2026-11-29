@@ -30,11 +30,12 @@ export interface HostState {
   progress: { fraction: number; text: string } | null;
   error: string;
   file: HostFile | null;
-  waiting?: string;
-  notice?: string;
-  // seconds a page with text and a picture page (scan, photo) take here, timed once; timing: being timed now
-  speed?: { text: number; picture: number } | null;
-  timing?: boolean;                                    // a quiet line: an update that couldn't be done just now                                   // a file chosen on a first visit, opened once the download is done
+  waiting?: string;                                   // a file chosen on a first visit, opened once the download is done
+  notice?: string;                                    // a quiet line: an update that couldn't be done just now
+  // seconds a page with text and a picture page (scan, photo) take here, as last timed (a button)
+  speed?: { text: number; picture: number; at?: string } | null;
+  timing?: boolean;                                   // being timed now
+  timingError?: string;                               // the last timing didn't finish: why
 }
 
 export type PassMode = "create" | "open";
@@ -58,6 +59,9 @@ export interface Host {
   // `current` isn't the one it has; null if you cancelled where to save it
   changePassphrase(current: string, next: string): Promise<{ name: string; downloaded: boolean }
     | { wrong: true } | null>;
+  // time how fast this computer cleans (two made-up pages): state.timing while it runs, then
+  // state.speed, or state.timingError
+  timeSpeed(): Promise<void>;
   allowSaving(): Promise<boolean>;  // ask (on a click) to save to the opened file
   close(): void;
   saveCopies(ids: string[]): Promise<string | null>; // where they went; null: you cancelled

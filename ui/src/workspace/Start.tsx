@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 import { HOST, useHost } from "./host";
 import type { HostState, PassAnswer, PassMode } from "./host";
 import { Setup } from "./Setup";
+import { SpeedCheck } from "./Speed";
 import { LocalBanner, WELCOME_STEPS, Workspace } from "./Workspace";
 import "./workspace.css";
 
@@ -151,6 +152,9 @@ function Start({ s }: { s: HostState }) {
             {s.error && <p className="ws-start-error" role="alert">{s.error}</p>}
           </section>
           <LocalBanner />
+          {(s.stage === "ready" || s.stage === "starting") && (
+            <section className="ws-start-card"><SpeedCheck ready={!busy} /></section>
+          )}
           {first && (
             <ol className="ws-steps">
               {WELCOME_STEPS.map(([t, b], i) => (

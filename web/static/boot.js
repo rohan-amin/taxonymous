@@ -133,21 +133,27 @@ async function setUp() {
 
 function ready() {
   set({ stage: "ready", progress: null });
-  engines().then(calibrate, () => {});  // starting now, while you open your file (or answer setup's questions)
+  engines().catch(() => {});  // starting now, while you open your file (or answer setup's questions)
 }
 
-// Once: a page with text and a scanned page, cleaned and checked in a lane of its own (made-up
-// details, nothing of yours), so the time left can be told before any document of yours has
-// been measured. Skipped while the lane is cleaning something; tried again next time.
+// When you ask (a button: nothing is timed by itself): a page with text and a scanned page,
+// cleaned and checked in a lane (made-up details, nothing of yours), so the time left can be told
+// before any document of yours has been measured, and you can see what a document will take.
+// Kept on this computer until you time it again. Not while a document is being cleaned.
 let timing = false;
 async function calibrate() {
-  if (speed || timing) return;
-  const lane = lanes[0];
-  if (!lane || lane.busy) return;
+  if (timing) return;
   timing = true;
-  lane.busy = true;
-  set({ timing: true });
+  set({ timing: true, timingError: "" });
+  let lane = null;
   try {
+    await engines();
+    lane = lanes[0];
+    if (!lane || lane.busy) {
+      lane = null;
+      throw new Error("Wait until your documents are cleaned, then try again.");
+    }
+    lane.busy = true;
     const data = await new Promise((resolve) => {
       const on = (e) => {
         if (e.data.type !== "calibrated") return;
@@ -157,14 +163,15 @@ async function calibrate() {
       lane.worker.addEventListener("message", on);
       lane.worker.postMessage({ type: "calibrate" });
     });
-    if (data) {
-      speed = { ...JSON.parse(data), at: new Date().toISOString().slice(0, 10) };
-      try { localStorage.setItem(SPEED_KEY, JSON.stringify(speed)); } catch { /* kept for this visit only */ }
-      tellSpeed();
-    }
+    if (!data) throw new Error("The test didn't finish. Try again.");
+    speed = { ...JSON.parse(data), at: new Date().toISOString().slice(0, 10) };
+    try { localStorage.setItem(SPEED_KEY, JSON.stringify(speed)); } catch { /* kept for this visit only */ }
+    tellSpeed();
+  } catch (e) {
+    set({ timingError: e.message });
   } finally {
     timing = false;
-    lane.busy = false;
+    if (lane) lane.busy = false;
     set({ timing: false, speed });
     nextLane();
   }
@@ -641,6 +648,7 @@ window.taxonymousHost = {
   },
   save: (as = false) => save(as),
   changePassphrase: (current, next) => changePassphrase(current, next),
+  timeSpeed: () => calibrate(),
   allowSaving: () => allowWriting(true),
   close: () => closeFile(),
   askPass: null,  // the UI's

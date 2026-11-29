@@ -562,4 +562,12 @@
 .ws-start-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; max-width: 580px; margin-top: 4px; }
 .ws-start .ws-start-pair .wbtn.big { width: 100%; height: 52px; font-size: 18px; }
 @media (max-width: 560px) { .ws-start-pair { grid-template-columns: 1fr; } }
-.ws-empty .ws-speed { margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--w-line); color: var(--w-muted); font-size: 15px; line-height: 1.45; }
+/* how long cleaning takes here (Speed.tsx): timed on a button, then an estimate for N pages */
+.ws-speed { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; text-align: left; font-size: 15px; line-height: 1.45; }
+.ws-speed strong:first-child { font-size: 16px; }
+.ws-speed p { margin: 0; }
+.ws-speed .small { font-size: 13px; color: var(--w-muted); }
+.ws-speed ul { margin: 0; padding-left: 20px; }
+.ws-speed-pages { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ws-speed-pages input { width: 80px; height: 32px; padding: 0 8px; font: inherit; border: 1px solid var(--w-line-strong); border-radius: 6px; background: var(--w-bg, transparent); color: inherit; }
+.ws-empty .ws-speed { margin-top: 6px; padding-top: 12px; border-top: 1px solid var(--w-line); max-width: 460px; }
