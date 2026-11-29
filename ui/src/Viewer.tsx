@@ -3,6 +3,7 @@ import type { FormEvent, PointerEvent as ReactPointerEvent } from "react";
 import { api, ApiError, busy, pageImage, SOURCE_LABEL } from "./api";
 import type { Box, DetailKind, DocDetail, DocSummary, Progress, Rect, Region } from "./api";
 import { blankRow, DETAIL_FORMS, Field, quiet } from "./fields";
+import { FormattedInput } from "./format";
 import type { Row } from "./fields";
 
 const GAP = 16; // px between pages
@@ -460,15 +461,15 @@ export function Viewer({ summary, onChanged, onMarks, onDetails }: {
               </select>
             </Field>
             {DETAIL_FORMS.find(({ kind }) => kind === adding.kind)?.fields.map(({ f, label, placeholder, wide, short,
-                                                                                 options }, i) => (
+                                                                                 options, format }, i) => (
               <Field key={`${adding.kind}.${f}`} label={label} error={adding.errors[f]} wide={wide}>
                 {options ? (
                   <select value={adding.item[f]} onChange={(e) => setField(f, e.target.value)}>
                     {options.map(([v, text]) => <option key={v} value={v}>{text}</option>)}
                   </select>
                 ) : (
-                  <input className={short ? "short" : ""} value={adding.item[f]} placeholder={placeholder}
-                         autoFocus={i === 0} {...quiet} onChange={(e) => setField(f, e.target.value)} />
+                  <FormattedInput format={format} className={short ? "short" : ""} value={adding.item[f]}
+                                  placeholder={placeholder} autoFocus={i === 0} {...quiet} onValue={(v) => setField(f, v)} />
                 )}
               </Field>
             ))}

@@ -1,6 +1,7 @@
 // The fields of Your details, shared by its form and by "Add to my details" on the review screen.
 import type { ReactNode } from "react";
 import type { DetailKind } from "./api";
+import type { FormatKind } from "./format";
 
 export type ListKey = "phones" | "emails";
 export type RecordKey = "accounts" | "eins" | "cards" | "numbers" | "preparers";
@@ -12,16 +13,18 @@ export const ROLES: [string, string][] = [
   ["grantor", "Grantor"], ["trustee", "Trustee"], ["successor_trustee", "Successor trustee"],
   ["beneficiary", "Beneficiary"], ["executor", "Executor"], ["decedent", "Decedent"], ["other", "Other"],
 ];
-export const LISTS: { key: ListKey; title: string; label: string; add: string; placeholder: string }[] = [
+export const LISTS: { key: ListKey; title: string; label: string; add: string; placeholder: string;
+                       format?: FormatKind }[] = [
   { key: "phones", title: "Phone numbers", label: "Phone number", add: "Add a phone number",
-    placeholder: "e.g. (555) 555-0100" },
+    placeholder: "e.g. (555) 555-0100", format: "phone" },
   { key: "emails", title: "Email addresses", label: "Email address", add: "Add an email address",
     placeholder: "e.g. you@example.com" },
 ];
 
 // records with identifiers (redacted) and labels that are only for you
 export const RECORDS: { key: RecordKey; title: string; noun: string; add: string; hint: string; blank: Row;
-                 fields: { f: string; label: string; placeholder?: string; secret?: boolean; wide?: boolean }[] }[] = [
+                 fields: { f: string; label: string; placeholder?: string; secret?: boolean; wide?: boolean;
+                           format?: FormatKind }[] }[] = [
   { key: "accounts", title: "Accounts", noun: "account", add: "Add an account",
     blank: { institution: "", number: "", routing: "", name: "", type: "", owner: "" },
     hint: "Bank, brokerage, IRA, 529, HSA, loan and mortgage accounts. The number is removed from documents, "
@@ -35,7 +38,7 @@ export const RECORDS: { key: RecordKey; title: string; noun: string; add: string
   { key: "eins", title: "EINs", noun: "EIN", add: "Add an EIN", blank: { ein: "", description: "" },
     hint: "Only ones that are yours, e.g. as a household employer, a business or a trust you manage.",
     fields: [
-      { f: "ein", label: "EIN", placeholder: "e.g. 00-1234567", secret: true },
+      { f: "ein", label: "EIN", placeholder: "e.g. 00-1234567", secret: true, format: "ein" },
       { f: "description", label: "Description", placeholder: "e.g. Household employer", wide: true },
     ] },
   { key: "cards", title: "Credit and debit cards", noun: "card", add: "Add a card", blank: { number: "", description: "" },
@@ -62,9 +65,9 @@ export const RECORDS: { key: RecordKey; title: string; noun: string; add: string
       { f: "city", label: "City" },
       { f: "state", label: "State", placeholder: "e.g. WA" },
       { f: "zip", label: "ZIP", placeholder: "e.g. 98101" },
-      { f: "phone", label: "Phone", placeholder: "e.g. (555) 555-0100" },
+      { f: "phone", label: "Phone", placeholder: "e.g. (555) 555-0100", format: "phone" },
       { f: "ptin", label: "PTIN", placeholder: "e.g. P01234567", secret: true },
-      { f: "ein", label: "Firm EIN", placeholder: "e.g. 00-1234567", secret: true },
+      { f: "ein", label: "Firm EIN", placeholder: "e.g. 00-1234567", secret: true, format: "ein" },
     ] },
 ];
 
@@ -116,14 +119,15 @@ export interface FieldDef {
   wide?: boolean;
   short?: boolean;
   options?: [string, string][]; // a select
+  format?: FormatKind; // formatted as typed (format.tsx)
 }
 
 // what "Add to my details" can add, with the same fields as a row of Your details
 export const DETAIL_FORMS: { kind: DetailKind; label: string; fields: FieldDef[] }[] = [
   { kind: "person", label: "Person", fields: [
     { f: "name", label: "Full name", placeholder: "e.g. First Middle Last", wide: true },
-    { f: "ssn", label: "SSN or ITIN", placeholder: "e.g. 987-65-4320", secret: true },
-    { f: "dob", label: "Date of birth", placeholder: "MM/DD/YYYY" },
+    { f: "ssn", label: "SSN or ITIN", placeholder: "e.g. 987-65-4320", secret: true, format: "ssn" },
+    { f: "dob", label: "Date of birth", placeholder: "MM/DD/YYYY", format: "date" },
     { f: "occupation", label: "Occupation", placeholder: "As on the return" },
     { f: "employer", label: "Employer", placeholder: "As on the W-2", wide: true },
     { f: "role", label: "Who", options: ROLES },
@@ -142,10 +146,10 @@ export const DETAIL_FORMS: { kind: DetailKind; label: string; fields: FieldDef[]
       ? [...fields, { f: "type", label: "Type", options: ACCOUNT_TYPES.map(([v, l]) => [v, l] as [string, string]) }]
       : fields,
   })),
-  ...LISTS.map(({ key, label, placeholder }) => ({
+  ...LISTS.map(({ key, label, placeholder, format }) => ({
     kind: ({ phones: "phone", emails: "email" } as const)[key],
     label,
-    fields: [{ f: "value", label, placeholder, wide: true }],
+    fields: [{ f: "value", label, placeholder, wide: true, format }],
   })),
 ];
 

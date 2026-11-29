@@ -5,6 +5,7 @@ import type { Address, Person, Profile } from "./api";
 
 import { ACCOUNT_TYPES, ADDRESS_TYPES, Field, LISTS, newId, OWNERS, quiet, RECORDS, ROLE_NAME, ROLES } from "./fields";
 import type { ListKey, RecordKey, Row } from "./fields";
+import { FormattedInput } from "./format";
 
 const NEW_PERSON: Person = { name: "", ssn: "", dob: "", role: "taxpayer", deceased: false, dod: "", occupation: "",
                                employer: "" };
@@ -84,6 +85,11 @@ export function Details({ onSaved, onRunAll, back }: { onSaved: () => void; onRu
           shaped like an SSN. Everything else stays readable, such as an employer's name and EIN. If a document
           shows something you want removed, add it here, or use <em>Add to my details</em> while reviewing it.
         </p>
+        <p className="muted">
+          How you type a number here doesn't matter either: a phone number, SSN, EIN or account number is removed
+          by its digits, with or without dashes, spaces or brackets. The dashes fill in as you type only to make it
+          easier to check.
+        </p>
         <p className="muted small">{"taxonymousHost" in window  // the browser app: it's in your Taxonymous file
           ? "Kept in your Taxonymous file, never uploaded."
           : <>Saved only on your computer, never uploaded: <code>{path}</code></>}</p>
@@ -112,12 +118,12 @@ export function Details({ onSaved, onRunAll, back }: { onSaved: () => void; onRu
                      onChange={(e) => setPerson(i, { name: e.target.value })} />
             </Field>
             <Field label="SSN or ITIN" error={errors[`people.${i}.ssn`]}>
-              <input className={secret} value={p.ssn} placeholder="e.g. 987-65-4320" {...quiet}
-                     onChange={(e) => setPerson(i, { ssn: e.target.value })} />
+              <FormattedInput format="ssn" className={secret} value={p.ssn} placeholder="e.g. 987-65-4320" {...quiet}
+                              onValue={(v) => setPerson(i, { ssn: v })} />
             </Field>
             <Field label="Date of birth" error={errors[`people.${i}.dob`]}>
-              <input value={p.dob} placeholder="MM/DD/YYYY" {...quiet}
-                     onChange={(e) => setPerson(i, { dob: e.target.value })} />
+              <FormattedInput format="date" value={p.dob} placeholder="MM/DD/YYYY" {...quiet}
+                              onValue={(v) => setPerson(i, { dob: v })} />
             </Field>
             <Field label="Who">
               <select value={p.role} onChange={(e) => setPerson(i, { role: e.target.value })}>
@@ -131,8 +137,8 @@ export function Details({ onSaved, onRunAll, back }: { onSaved: () => void; onRu
             </label>
             {p.deceased ? (
               <Field label="Date of death" error={errors[`people.${i}.dod`]}>
-                <input value={p.dod ?? ""} placeholder="MM/DD/YYYY" {...quiet}
-                       onChange={(e) => setPerson(i, { dod: e.target.value })} />
+                <FormattedInput format="date" value={p.dod ?? ""} placeholder="MM/DD/YYYY" {...quiet}
+                                onValue={(v) => setPerson(i, { dod: v })} />
               </Field>
             ) : <div />}
             <button type="button" className="remove" title="Remove this person" aria-label="Remove this person"
@@ -195,10 +201,10 @@ export function Details({ onSaved, onRunAll, back }: { onSaved: () => void; onRu
           <p className="muted">{hint}</p>
           {(form[key] as unknown as Row[]).map((r, i) => (
             <div className="row" key={i} data-testid={`record-${key}`}>
-              {fields.map(({ f, label, placeholder, secret: isSecret, wide }) => (
+              {fields.map(({ f, label, placeholder, secret: isSecret, wide, format }) => (
                 <Field key={f} label={label} error={errors[`${key}.${i}.${f}`]} wide={wide}>
-                  <input className={isSecret ? secret : ""} value={r[f] ?? ""} placeholder={placeholder} {...quiet}
-                         onChange={(e) => setRecord(key, i, { [f]: e.target.value })} />
+                  <FormattedInput format={format} className={isSecret ? secret : ""} value={r[f] ?? ""}
+                                  placeholder={placeholder} {...quiet} onValue={(v) => setRecord(key, i, { [f]: v })} />
                 </Field>
               ))}
               {key === "accounts" && <>
@@ -227,14 +233,14 @@ export function Details({ onSaved, onRunAll, back }: { onSaved: () => void; onRu
         </section>
       ))}
 
-      {LISTS.map(({ key, title, label, add, placeholder }) => (
+      {LISTS.map(({ key, title, label, add, placeholder, format }) => (
         <section key={key} data-testid={`list-${key}`}>
           <h2>{title}</h2>
           {form[key].map((v, i) => (
             <div className="row" key={i}>
               <Field label={`${label} ${i + 1}`} error={errors[`${key}.${i}`]} wide>
-                <input value={v} placeholder={placeholder} {...quiet}
-                       onChange={(e) => setItem(key, i, e.target.value)} />
+                <FormattedInput format={format} value={v} placeholder={placeholder} {...quiet}
+                                onValue={(x) => setItem(key, i, x)} />
               </Field>
               <button type="button" className="remove" title={`Remove this ${label.toLowerCase()}`}
                       aria-label={`Remove ${label.toLowerCase()} ${i + 1}`} onClick={() => remove(key, i)}>×</button>

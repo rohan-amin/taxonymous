@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { FormEvent, InputHTMLAttributes, KeyboardEvent, ReactNode } from "react";
+import type { FormEvent, InputHTMLAttributes, ReactNode } from "react";
 import { ACCOUNT_TYPES } from "../fields";
+import { dateFormat, FormattedInput, phoneFormat, ssnFormat } from "../format";
 import { HOST } from "./host";
 import type { HostState } from "./host";
 
@@ -27,43 +28,6 @@ function date(s: string): string {
   return `${m[1]}/${m[2]}/${(y > new Date().getFullYear() % 100 ? 1900 : 2000) + y}`;
 }
 
-// As you type: an SSN gets its dashes (###-##-####), a date its slashes (03/14/1952). A separator
-// appears when the next digit comes, so backspace never stops at one; slashes you type are kept
-// (3/14/52), and a month from 2 to 9 or a day from 4 to 9 can't take a second digit (3141952).
-const SEP = /[-/() ]/;
-function ssnFormat(s: string): string {
-  const d = s.replace(/\D/g, "").slice(0, 9);
-  return d.length <= 3 ? d : d.length <= 5 ? `${d.slice(0, 3)}-${d.slice(3)}` : `${d.slice(0, 3)}-${d.slice(3, 5)}-${d.slice(5)}`;
-}
-// (555) 555-0188, or 1 (555) 555-0188: an area code never starts with 1, so a leading 1 is the country's
-function phoneFormat(s: string): string {
-  let d = s.replace(/\D/g, "");
-  const one = d.startsWith("1") ? "1 " : "";
-  d = d.slice(one ? 1 : 0, (one ? 1 : 0) + 10);
-  const body = d.length <= 3 ? d : d.length <= 6 ? `(${d.slice(0, 3)}) ${d.slice(3)}` : `(${d.slice(0, 3)}) ${d.slice(3, 6)}-${d.slice(6)}`;
-  return (one + body).trimEnd();
-}
-function dateFormat(s: string): string {
-  const parts = [""];
-  for (const ch of s.replace(/[-.\s]/g, "/")) {
-    const i = parts.length - 1;
-    if (ch === "/") { if (parts[i] && i < 2) parts.push(""); continue; }
-    if (!/\d/.test(ch)) continue;
-    if (i < 2 && parts[i].length === 2) parts.push(ch);
-    else if (i === 2 && parts[i].length === 4) continue;
-    else parts[i] += ch;
-    const j = parts.length - 1;
-    if (j < 2 && parts[j].length === 1 && Number(ch) > (j === 0 ? 1 : 3)) parts.push("");
-  }
-  return parts.join("/");
-}
-const count = (s: string) => s.replace(/\D/g, "").length;
-function caretAfter(s: string, n: number): number {  // just past the nth digit, and any separator after it
-  let i = 0;
-  for (let seen = 0; n > 0 && i < s.length; i++) if (/\d/.test(s[i]) && ++seen === n) { i++; break; }
-  while (n > 0 && i < s.length && SEP.test(s[i])) i++;
-  return i;
-}
 // a whole date said back in words, "March 14, 1952", so a month/day mix-up shows
 function spoken(s: string): string {
   if (!/\/\d{4}$/.test(s.trim()) || !realDate(s)) return "";
@@ -120,31 +84,11 @@ function Field({ label, hint, error, value, onChange, format, below, ...rest }: 
   format?: (s: string) => string; below?: ReactNode;
 } & Omit<InputHTMLAttributes<HTMLInputElement>, "value" | "onChange">) {
   const id = useId();
-  // formatted as typed, with the caret kept after the same digit
-  const put = (el: HTMLInputElement, raw: string, n: number) => {
-    const v = format!(raw), c = caretAfter(v, n);
-    el.value = v;  // set here first, so React finds it already right and leaves the caret alone
-    el.setSelectionRange(c, c);
-    onChange(v);
-  };
-  const keys = (e: KeyboardEvent<HTMLInputElement>) => {  // a separator goes with the digit next to it
-    const el = e.currentTarget, v = el.value, p = el.selectionStart ?? 0;
-    if (p !== el.selectionEnd) return;
-    let q = -1;
-    if (e.key === "Backspace" && p > 0 && SEP.test(v[p - 1])) for (q = p - 2; q >= 0 && !/\d/.test(v[q]); q--);
-    else if (e.key === "Delete" && p < v.length && SEP.test(v[p])) for (q = p + 1; q < v.length && !/\d/.test(v[q]); q++);
-    else return;
-    e.preventDefault();
-    if (q >= 0 && q < v.length) put(el, v.slice(0, q) + v.slice(q + 1), count(v.slice(0, Math.min(p, q))));
-  };
   return (
     <div className="ws-field">
       <label htmlFor={id}>{label}</label>
       {hint && <span className="hint" id={`${id}-hint`}>{hint}</span>}
-      <input id={id} value={value} autoComplete="off" spellCheck={false}
-             onChange={(e) => format ? put(e.target, e.target.value, count(e.target.value.slice(0, e.target.selectionStart ?? undefined)))
-                                     : onChange(e.target.value)}
-             onKeyDown={format ? keys : undefined}
+      <FormattedInput id={id} value={value} autoComplete="off" spellCheck={false} format={format} onValue={onChange}
              aria-invalid={!!error} aria-describedby={[hint && `${id}-hint`, below !== undefined && `${id}-below`, error && `${id}-err`].filter(Boolean).join(" ") || undefined}
              {...rest} />
       {below !== undefined && <span className="readback" id={`${id}-below`} aria-live="polite">{below}</span>}

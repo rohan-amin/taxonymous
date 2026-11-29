@@ -5,6 +5,7 @@ import type { CSSProperties, FormEvent } from "react";
 import { api, ApiError } from "../api";
 import type { DetailKind, PageWord, Rect, Suggestion } from "../api";
 import { DETAIL_FORMS, Field, blankRow, quiet } from "../fields";
+import { FormattedInput } from "../format";
 
 // the field a value goes in, for each kind (when the reviewer picks another kind)
 const MAIN: Record<DetailKind, string> = {
@@ -176,15 +177,16 @@ export function AddForm({ picked, style, onCancel, onAdd, already }: {
               {DETAIL_FORMS.map(({ kind: k, label }) => <option key={k} value={k}>{label}</option>)}
             </select>
           </Field>
-          {fields.map(({ f, label, placeholder, options }, i) => (
+          {fields.map(({ f, label, placeholder, options, format }, i) => (
             <Field key={`${kind}.${f}`} label={label} error={errors[f]}>
               {options ? (
                 <select value={item[f] ?? ""} onChange={(e) => setItem({ ...item, [f]: e.target.value })}>
                   {options.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
                 </select>
               ) : (
-                <input value={item[f] ?? ""} placeholder={placeholder} {...quiet} autoFocus={i === 0 && !item[f]}
-                       onChange={(e) => { setItem({ ...item, [f]: e.target.value }); setErrors({ ...errors, [f]: "" }); }} />
+                <FormattedInput format={format} value={item[f] ?? ""} placeholder={placeholder} {...quiet}
+                                autoFocus={i === 0 && !item[f]}
+                                onValue={(v) => { setItem({ ...item, [f]: v }); setErrors({ ...errors, [f]: "" }); }} />
               )}
             </Field>
           ))}
