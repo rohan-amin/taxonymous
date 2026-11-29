@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { HOST, useHost } from "./host";
 
 // Your Taxonymous file, in the browser app's top bar: its name (a menu: Save as…, Close) and
@@ -14,6 +14,7 @@ export function FileControls({ say }: { say: (text: string) => void }) {
   const s = useHost();
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const [closing, setClosing] = useState(false);
+  const [changing, setChanging] = useState(false);
   const keepRef = useRef<HTMLButtonElement>(null);
   const file = s?.file;
   const [now, setNow] = useState(() => Date.now());
@@ -91,10 +92,14 @@ export function FileControls({ say }: { say: (text: string) => void }) {
         <div className="ws-menu-scrim" onClick={() => setMenu(null)} onContextMenu={(e) => { e.preventDefault(); setMenu(null); }}>
           <div className="ws-menu" role="menu" style={{ left: menu.x, top: menu.y }} onClick={(e) => e.stopPropagation()}>
             <button type="button" role="menuitem" onClick={() => save(true)}>Save as…</button>
+            <button type="button" role="menuitem" onClick={() => { setMenu(null); setChanging(true); }}>
+              {file.protected ? "Change passphrase…" : "Add a passphrase…"}</button>
             <button type="button" role="menuitem" onClick={close}>Close file</button>
           </div>
         </div>
       )}
+      {changing && <ChangePass name={file.name} protectedNow={file.protected} onClose={() => setChanging(false)}
+                               say={say} />}
       {closing && (
         <div className="ws-scrim center" onClick={(e) => e.currentTarget === e.target && setClosing(false)}>
           <div className="ws-confirm" role="alertdialog" aria-label="Close without saving">
@@ -112,5 +117,69 @@ export function FileControls({ say }: { say: (text: string) => void }) {
         </div>
       )}
     </>
+  );
+}
+
+// a new passphrase for the open file (or a first one): the one it has now, then the new one
+// twice; saved with it at once
+function ChangePass({ name, protectedNow, onClose, say }: { name: string; protectedNow: boolean;
+                                                             onClose: () => void; say: (text: string) => void }) {
+  const [current, setCurrent] = useState("");
+  const [p1, setP1] = useState("");
+  const [p2, setP2] = useState("");
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+  const first = useRef<HTMLInputElement>(null);
+  useEffect(() => { first.current?.focus(); }, []);
+  const submit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (protectedNow && !current) return setProblem("Enter the passphrase it has now.");
+    if (p1.length < 8) return setProblem("Use at least 8 characters for the new one.");
+    if (p1 !== p2) return setProblem("The two new ones don't match.");
+    setBusy(true);
+    try {
+      const r = await HOST!.changePassphrase(current, p1);
+      if (r && "wrong" in r) return setProblem("That isn't the passphrase this file has now.");
+      if (r === null) return setProblem("It wasn't saved, so the passphrase is unchanged.");
+      onClose();
+      say(r.downloaded ? `Downloaded ${r.name} with the new passphrase. Keep it in place of your old copy.`
+        : `${r.name} now opens with the new passphrase.`);
+    } catch (err) {
+      setProblem(`The passphrase is unchanged: ${(err as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="ws-scrim center" onClick={(e) => e.currentTarget === e.target && onClose()}
+         onKeyDown={(e) => { if (e.key === "Escape") onClose(); }}>
+      <form className="ws-confirm ws-pass" role="dialog" aria-label={protectedNow ? "Change passphrase" : "Add a passphrase"}
+            onSubmit={submit}>
+        <input type="text" autoComplete="username" value="Taxonymous file" readOnly hidden aria-hidden="true" />
+        <strong>{protectedNow ? `Change the passphrase for ${name}` : `Add a passphrase to ${name}`}</strong>
+        <p>It's saved with the new one right away. Write it down: if you forget it, the file can't be opened.
+          {protectedNow ? " Copies you saved before, like a backup, still open with the old one." : ""}</p>
+        {protectedNow && (
+          <label>Passphrase it has now
+            <input ref={first} type="password" autoComplete="current-password" value={current}
+                   onChange={(e) => { setCurrent(e.target.value); setProblem(""); }} />
+          </label>
+        )}
+        <label>New passphrase
+          <input ref={protectedNow ? undefined : first} type="password" autoComplete="new-password" value={p1}
+                 onChange={(e) => { setP1(e.target.value); setProblem(""); }} />
+        </label>
+        <label>New passphrase again
+          <input type="password" autoComplete="new-password" value={p2}
+                 onChange={(e) => { setP2(e.target.value); setProblem(""); }} />
+        </label>
+        {problem && <p className="ws-start-error" role="alert">{problem}</p>}
+        <div className="ws-confirm-foot">
+          <button type="button" className="wbtn" onClick={onClose}>Cancel</button>
+          <button type="submit" className="wbtn primary" disabled={busy}>
+            {protectedNow ? "Change passphrase" : "Add passphrase"}</button>
+        </div>
+      </form>
+    </div>
   );
 }

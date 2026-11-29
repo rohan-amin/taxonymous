@@ -54,6 +54,10 @@ export interface Host {
   create(profile: object, passphrase: string): Promise<{ name: string; downloaded: boolean }
     | { errors: Record<string, string> } | null>;
   save(as?: boolean): Promise<{ name: string; downloaded: boolean } | null>;
+  // the file's passphrase changed (or a first one added), then saved with it: { wrong } if
+  // `current` isn't the one it has; null if you cancelled where to save it
+  changePassphrase(current: string, next: string): Promise<{ name: string; downloaded: boolean }
+    | { wrong: true } | null>;
   allowSaving(): Promise<boolean>;  // ask (on a click) to save to the opened file
   close(): void;
   saveCopies(ids: string[]): Promise<string | null>; // where they went; null: you cancelled

@@ -427,6 +427,32 @@ async function write() {
   await recheck();  // anything that changed while it was being written
 }
 
+// a new passphrase (or a first one) for the open file: the one it has now first, if it has one,
+// then saved with the new one at once (in place, or a new download). Copies saved before keep
+// the old one. Not taken away: a file holding your SSN keeps a passphrase.
+async function changePassphrase(current, next) {
+  if (session.passphrase && current !== session.passphrase) return { wrong: true };
+  if (!next || next.length < 8) throw new Error("Use at least 8 characters.");
+  const before = session.passphrase, wasDirty = session.dirty;
+  session.passphrase = next;
+  session.dirty = true;
+  showFile();
+  try {
+    const r = await save();
+    if (r === null) {  // you cancelled where to save it: nothing changed
+      session.passphrase = before;
+      session.dirty = wasDirty;
+      showFile();
+    }
+    return r;
+  } catch (e) {
+    session.passphrase = before;
+    session.dirty = wasDirty;
+    showFile();
+    throw e;
+  }
+}
+
 function closeFile() {  // the UI has asked about unsaved changes
   session = null;
   location.reload();  // the documents go with it: they were only ever in this page
@@ -614,6 +640,7 @@ window.taxonymousHost = {
       : from === "sample" ? await (await fetch("samples/household.json")).text() : from.profile));
   },
   save: (as = false) => save(as),
+  changePassphrase: (current, next) => changePassphrase(current, next),
   allowSaving: () => allowWriting(true),
   close: () => closeFile(),
   askPass: null,  // the UI's
