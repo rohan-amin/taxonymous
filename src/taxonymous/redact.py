@@ -27,8 +27,8 @@ drew to redact.
 
 import io
 import json
-from collections import Counter
-from collections.abc import Callable
+from collections import Counter, deque
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -58,7 +58,6 @@ SUFFIXES = IMAGE_SUFFIXES | {".pdf"}
 PHOTO_TEXT_HEIGHT = 6.5  # points: OCR word boxes in a photo are scaled so text is about this tall
 JPEG_QUALITY = 80
 LABEL_GREY = (0.66, 0.66, 0.66)  # a placeholder's label, on its black box
-OCR_BATCH = 8  # scanned pages rendered and read at a time
 # points kept around a picture on a text page when only the pictures are read: a value
 # printed half on it is still read whole
 PICTURE_MARGIN = 18
@@ -271,14 +270,13 @@ def _render(page: pymupdf.Page, only: list[pymupdf.Rect] | None = None) -> _Ocr:
 def _read_pages(doc: pymupdf.Document, numbers: list[int], matcher: ProfileMatcher,
                 progress: Progress = NONE, only: dict[int, list[pymupdf.Rect]] | None = None,
                 ) -> list[_Ocr]:
+    """Pages are rendered a few ahead of the reads coming back (`_reading`), and each one's
+    image is let go once it's read: a long scan never sits in memory whole."""
     out = []
     only = only or {}
-    for i in range(0, len(numbers), OCR_BATCH):
-        batch = [_render(doc[n], only.get(n)) for n in numbers[i:i + OCR_BATCH]]
-        _read_all(batch, matcher, progress)
-        for p in batch:
-            p.img = None  # rendered again if the page is rebuilt
-        out += batch
+    for p in _reading((_render(doc[n], only.get(n)) for n in numbers), matcher, progress):
+        p.img = None  # rendered again if the page is rebuilt
+        out.append(p)
     return out
 
 
@@ -292,21 +290,45 @@ def reads_of(img: Image.Image) -> list[tuple[Image.Image, pymupdf.Matrix | None,
 
 
 def _read_all(pages: list[_Ocr], matcher: ProfileMatcher, progress: Progress = NONE) -> None:
-    views = [(p, reads_of(p.img)) for p in pages]
-    jobs = [(ocr.picture(img), psm) for _, rs in views for img, _, psm in rs]
-    done = progress.per_page([len(rs) for _, rs in views])
-    tsvs = iter(ocr.run_all(jobs, tsv=True, done=done))
-    for p, rs in views:
-        reads = [(ocr.tighten(ocr.parse_tsv(next(tsvs)), img, every=psm == ocr.VISION), m)
-                 for img, m, psm in rs]
+    for _ in _reading(pages, matcher, progress):
+        pass
+
+
+def _reading(pages: Iterable[_Ocr], matcher: ProfileMatcher, progress: Progress = NONE) -> Iterator[_Ocr]:
+    """Each page, read: given back as its reads come in, while the pages after it are taken
+    from `pages` (rendered) and sent to be read. A picture goes to OCR once, whatever number
+    of reads it gets."""
+    views: deque[tuple[_Ocr, list]] = deque()  # the pages being read, in order, each with its reads
+    counts: list[int] = []  # each page's reads, for the progress
+
+    def jobs() -> Iterator[tuple[ocr.Picture, str]]:
+        for p in pages:
+            rs = reads_of(p.img)
+            views.append((p, rs))
+            counts.append(len(rs))
+            pics: list[tuple[Image.Image, ocr.Picture]] = []
+            for img, _, psm in rs:
+                pic = next((pic for seen, pic in pics if seen is img), None)
+                if pic is None:
+                    pic = ocr.picture(img)
+                    pics.append((img, pic))
+                yield pic, psm
+
+    tsvs = ocr.stream(jobs(), tsv=True, done=progress.per_page(counts))
+    for first in tsvs:
+        p, rs = views.popleft()
+        got = [first, *(next(tsvs) for _ in rs[1:])]
+        reads = [(ocr.tighten(ocr.parse_tsv(tsv), img, every=psm == ocr.VISION), m)
+                 for (img, m, psm), tsv in zip(rs, got, strict=True)]
         p.passes = [psm for _, _, psm in rs]
         if p.scale <= 0:  # a photo: no physical size, so size it from its text
             h = next((h for h in (ocr.median_height(w) for w, _ in reads) if h), None)
             p.scale = PHOTO_TEXT_HEIGHT / h if h else 72 / 200
-        p.reads = [(ocr.page_text(w, p.number, p.scale, m), w) for w, m in reads]
-        raw = [ocr.page_text(w, p.number, p.scale, m, fold=False) for w, m in reads]
-        p.raw = [r for r, (pt, _) in zip(raw, p.reads, strict=True) if r.text != pt.text]
+        texts = [ocr.page_texts(w, p.number, p.scale, m) for w, m in reads]
+        p.reads = [(pt, w) for (pt, _), (w, _) in zip(texts, reads, strict=True)]
+        p.raw = [raw for _, raw in texts if raw is not None]
         p.found = [(pt, f) for pt in p.texts() for f in detect(pt, matcher)]
+        yield p
 
 
 def _repeat_ocr(p: _Ocr, values: dict[str, Finding]) -> None:
@@ -373,14 +395,16 @@ def _substituted(pt: PageText, regions: list[tuple[pymupdf.Rect, str, Finding]])
     """The OCR text with every redacted run replaced by its placeholder."""
     out: list[str] = []
     last_ph, pending = None, ""
-    for c, box in zip(pt.text, pt.boxes, strict=True):
+    spots = [(r.x0, r.y0, r.x1, r.y1, ph) for r, ph, _ in regions]
+    for c, box in zip(pt.text, pt.raw_boxes(), strict=True):
         if box is None:
             pending += c
             if c == "\n":
                 last_ph = None
             continue
-        centre = pymupdf.Point((box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2)
-        ph = next((ph for r, ph, _ in regions if centre in r), None)
+        # its centre, in a region as a Point is in a Rect (the far edges are outside)
+        x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+        ph = next((ph for x0, y0, x1, y1, ph in spots if x0 <= x < x1 and y0 <= y < y1), None)
         if ph is not None and ph == last_ph:
             pending = ""  # same redaction continues across a space
             continue
@@ -394,8 +418,9 @@ def _substituted(pt: PageText, regions: list[tuple[pymupdf.Rect, str, Finding]])
 
 def _text_in(pt: PageText, rect: pymupdf.Rect) -> str:
     """What a read has inside a box (a reviewer's box on a scan)."""
-    chars = [c for c, b in zip(pt.text, pt.boxes, strict=True)
-             if b is not None and pymupdf.Point((b.x0 + b.x1) / 2, (b.y0 + b.y1) / 2) in rect]
+    x0, y0, x1, y1 = rect
+    chars = [c for c, b in zip(pt.text, pt.raw_boxes(), strict=True)
+             if b is not None and x0 <= (b[0] + b[2]) / 2 < x1 and y0 <= (b[1] + b[3]) / 2 < y1]
     return "".join(chars).strip()
 
 

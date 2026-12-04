@@ -40,7 +40,7 @@ from .verify import (
     PAGE_HEADER_RE,
     PLACEHOLDER_RE,
     _decode,
-    _passes,
+    every_engine,
 )
 
 CONTEXT = 30  # characters either side, extended to whole words
@@ -190,7 +190,7 @@ def explain(workspace, stem: str, ocr: bool = True) -> list[Hit]:
         for page in doc:
             if ("ocr", page.number + 1) in pages_with:
                 pic = ocr_mod.pixmap_picture(page.get_pixmap(dpi=OCR_DPI, colorspace=pymupdf.csGRAY))
-                for text in ocr_mod.run_all([(pic, psm) for psm in _passes(page)]):
+                for text in ocr_mod.run_all([(pic, psm) for psm in every_engine()]):
                     add("ocr", page.number + 1, text, True)
     out_hits = list(hits.values())
     if ("raw", None) in pages_with:

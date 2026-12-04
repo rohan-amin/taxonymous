@@ -107,7 +107,7 @@ onmessage = async (e) => {
     } else if (m.type === "forget") {  // lane: a removed document's kept OCR reads, let go
       mod.forget(m.stem);
     } else if (m.type === "job") {  // lane: clean or check one document
-      const r = mod.run(m.payload, m.files);
+      const r = mod.run(m.payload, m.files, !!m.profile);
       const result = r.toJs(toObj);
       r.destroy();
       const buffers = Object.values(result.outputs).filter(Boolean).map((b) => b.buffer);

@@ -10,11 +10,12 @@ Checks, all fail-closed:
              from this document, any profile value in any format) and no identifier-shaped
              pattern (SSN shapes);
              placeholders are ignored
-  ocr        the same, on Tesseract OCR of every rendered page, so text that was only
-             covered (not removed) or that lives in image pixels is still caught; matching
-             tolerates the digits and letters OCR confuses. Sparse pages (forms, receipts,
-             anything with an image) get both OCR passes; dense text pages (statements,
-             letters) get the layout pass, which is what reads dense text best
+  ocr        the same, on OCR of every rendered page, so text that was only covered (not
+             removed) or that lives in image pixels is still caught; matching tolerates the
+             digits and letters OCR confuses. A page that is a picture (a scan, a photo, a
+             rebuilt page) is read by every engine, Tesseract in both its modes. A text
+             page is read once, by whichever engine is free (its text layer is checked
+             directly); the pictures on it are read by every engine as well
 
 Values the reviewer chose to keep in the clear everywhere in the document
 (`allowed`) are not leaks. A single box they left in the clear (`shown`) is not
@@ -31,6 +32,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import pymupdf
+from PIL import Image, ImageDraw
 
 from . import barcode
 from . import ocr as ocr_mod
@@ -47,6 +49,7 @@ from .detect import (
 )
 from .pagetext import PageText
 from .progress import NONE, Progress
+from .redact import PICTURE_MARGIN
 from .sanitize import CATALOG_KEYS, PAGE_KEYS, outside
 
 # a label: <TAXPAYER>, <ACCT_1>, <SUCCESSOR_TRUSTEE_1_SSN>
@@ -56,7 +59,9 @@ MASK_RE = re.compile(r"[*Xx•#]{2,}")
 LETTER_FOLD = str.maketrans({"l": "i", "1": "i", "|": "i", "!": "i", "0": "o", "5": "s", "8": "b"})
 OCR_DPI = ocr_mod.VERIFY_DPI
 assert OCR_DPI == barcode.DPI  # one render per page serves both checks
-DENSE_CHARS = 1500  # a page with more text than this and no images is read with one OCR pass
+DENSE_CHARS = 1500  # a text page with more text than this is dense: Tesseract reads it in one mode
+# pictures covering more of a page than this: the page is read whole, as a scan is
+PICTURE_PART = 0.5
 
 
 @dataclass
@@ -307,20 +312,52 @@ def _txt_without_shown(text: str, shown: list[Shown]) -> str:
     return out
 
 
-def _passes(page: pymupdf.Page, text: str | None = None) -> tuple[str, ...]:
-    """The reads of one output page. A page with a picture on it (a scan, a photo, a page
-    rebuilt from OCR) is read by Tesseract in both layout modes, and by Vision too when it
-    is on. A text page's text was taken out of its text layer, which the text check reads;
-    one OCR read checks what it shows: Vision's when on (another engine than the text
-    layer and than redaction's reads), else Tesseract's (both modes on a sparse page)."""
-    vision = (ocr_mod.VISION,) if ocr_mod.vision_on() else ()
-    if page.get_images():
-        return ocr_mod.PASSES + vision
-    if vision:
-        return vision
-    if len(page.get_text() if text is None else text) > DENSE_CHARS:
-        return ocr_mod.PASSES[:1]
-    return ocr_mod.PASSES
+def every_engine() -> tuple[str, ...]:
+    """A read by each engine: Tesseract in both layout modes, and Vision when it is on."""
+    return ocr_mod.PASSES + ((ocr_mod.VISION,) if ocr_mod.vision_on() else ())
+
+
+def _pictures(page: pymupdf.Page) -> list[pymupdf.Rect] | None:
+    """Where the pictures are on a page that is otherwise text (none: []). None for a page
+    to read whole as a picture: one that is mostly picture (a scan, a photo, a page rebuilt
+    from OCR), one that is turned, or one with a picture that can't be placed."""
+    placed = [pymupdf.Rect(i["bbox"]) & page.rect for i in page.get_image_info()]
+    placed = [r for r in placed if not r.is_empty]
+    if not placed:
+        return None if page.get_images() else []
+    if page.rotation or sum(abs(r) for r in placed) > PICTURE_PART * abs(page.rect):
+        return None
+    return placed
+
+
+def _reads(page: pymupdf.Page, pictures: list[pymupdf.Rect] | None, text: str | None = None,
+           ) -> list[tuple[str, bool]]:
+    """The reads of one output page: each one's engine (psm), and whether it is of the
+    page's pictures only. A page that is a picture is read whole by every engine. A text
+    page's text was taken out of its text layer, which the text check reads; one OCR read
+    checks what the page shows, by whichever engine is free (another reader than the text
+    layer either way). What is in a picture on it has no text layer behind it: the pictures
+    are read by every engine too, with the rest of the page painted out. `pictures`: the
+    page's (`_pictures`)."""
+    if pictures is None:
+        return [(psm, False) for psm in every_engine()]
+    dense = len(page.get_text() if text is None else text) > DENSE_CHARS
+    return [(ocr_mod.either(dense), False)] + ([(psm, True) for psm in every_engine()] if pictures else [])
+
+
+def _only_pictures(page: pymupdf.Page, pix: pymupdf.Pixmap, pictures: list[pymupdf.Rect]) -> ocr_mod.Picture:
+    """The page as rendered, with all but its pictures (and a margin around each: a value
+    printed half on one is still read whole) painted white."""
+    img = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+    keep = Image.new("L", img.size, 255)
+    draw = ImageDraw.Draw(keep)
+    scale = pix.width / page.rect.width
+    for r in pictures:
+        r = r + (-PICTURE_MARGIN, -PICTURE_MARGIN, PICTURE_MARGIN, PICTURE_MARGIN)
+        draw.rectangle([r.x0 * scale, r.y0 * scale, r.x1 * scale, r.y1 * scale], fill=0)
+    img.paste(255, mask=keep)
+    img.info["dpi"] = (pix.xres, pix.yres)
+    return ocr_mod.picture(img)
 
 
 WHERE_WORDS = 8  # the most OCR words a value is looked for across (an SSN in a form's boxes: 3)
@@ -343,15 +380,15 @@ def _render(page: pymupdf.Page, fine: Iterable = ()) -> pymupdf.Pixmap:
     return pix
 
 
-def _where(page: pymupdf.Page, psms: Iterable[str], scanner: "Scanner", kinds: set[str],
-           fine: Iterable = ()) -> dict[str, list]:
+def _where(page: pymupdf.Page, scanner: "Scanner", kinds: set[str], fine: Iterable = ()) -> dict[str, list]:
     """Where on the page OCR reads each kind that failed: the fewest words on one line that
-    the check objects to, by kind, as rectangles in page points (unrotated, as boxes are)."""
+    the check objects to, by kind, as rectangles in page points (unrotated, as boxes are).
+    Every engine reads the whole page for it (whichever one objected, it's found)."""
     pix = _render(page, fine)
     pic = ocr_mod.pixmap_picture(pix)
     scale = page.rect.width / pix.width
     out: dict[str, list[pymupdf.Rect]] = {}
-    for tsv in ocr_mod.run_all([(pic, psm) for psm in psms], tsv=True):
+    for tsv in ocr_mod.run_all([(pic, psm) for psm in every_engine()], tsv=True):
         lines: dict = {}
         for w in ocr_mod.parse_tsv(tsv):
             lines.setdefault(w.line, []).append(w)
@@ -379,10 +416,17 @@ def _where(page: pymupdf.Page, psms: Iterable[str], scanner: "Scanner", kinds: s
 
 
 def _engines(psms: Iterable[str]) -> list[str]:
-    """The engines behind a page's reads, by name."""
+    """The engines behind a page's reads, by name; a read by whichever was free names both."""
     psms = list(psms)
-    vision = ["Vision"] if ocr_mod.VISION in psms else []
-    return vision + (["Tesseract"] if any(p != ocr_mod.VISION for p in psms) else [])
+    names = []
+    if any(p.startswith(ocr_mod.EITHER) for p in psms):
+        names.append("Vision or Tesseract" if ocr_mod.vision_on() else "Tesseract")
+    if ocr_mod.VISION in psms:
+        names.append("Vision")
+    tesseract = any(p != ocr_mod.VISION and not p.startswith(ocr_mod.EITHER) for p in psms)
+    if tesseract and "Tesseract" not in names:
+        names.append("Tesseract")
+    return names
 
 
 def verify(pdf: Path, matcher: ProfileMatcher, known: list[Known], txt: Path | None = None,
@@ -434,24 +478,33 @@ def verify(pdf: Path, matcher: ProfileMatcher, known: list[Known], txt: Path | N
                     report.engines.append([])
                     progress.step()
                     continue
-                passes.append(_passes(page, text))
-                report.engines.append(_engines(passes[-1]))
-                pic = ocr_mod.pixmap_picture(pix)
-                for psm in passes[-1]:
-                    yield pic, psm
+                pictures = _pictures(page)
+                passes.append(_reads(page, pictures, text))
+                report.engines.append(_engines(psm for psm, _ in passes[-1]))
+                whole, part = ocr_mod.pixmap_picture(pix), None
+                for psm, only_pictures in passes[-1]:
+                    if only_pictures and part is None:
+                        part = _only_pictures(page, pix, pictures)
+                    yield (part if only_pictures else whole), psm
         if not ocr:
             for _ in pages():
                 pass
         else:
             ocr_mod.require()
-            texts = iter(ocr_mod.run_all(pages(), done=progress.per_page(passes)))
-            for n, psms in enumerate(passes, 1):
-                found = set()
-                for _ in psms:
+            # each page's reads as they come back, the pages after it rendered meanwhile
+            # (`passes` fills as they are: a page is in it once its first read is asked for)
+            texts = ocr_mod.stream(pages(), done=progress.per_page(passes))
+            n = 0
+            for first in texts:
+                n += 1
+                found = set(scanner.scan(first, fuzzy=True))
+                for _ in passes[n - 1][1:]:
                     found.update(scanner.scan(next(texts), fuzzy=True))
                 if found:  # where: read again with positions (only a page that fails)
-                    where = _where(doc[n - 1], psms, scanner, found, cleared.get(n - 1, ()))
+                    where = _where(doc[n - 1], scanner, found, cleared.get(n - 1, ()))
                     report.issues += [Issue("ocr", k, n, rects=where.get(k, [])) for k in sorted(found)]
+            if n != doc.page_count:  # never a pass with a page unread
+                raise RuntimeError(f"{n} of {doc.page_count} pages were read")
     except Exception as e:  # anything unexpected is a failure, never a pass
         report.issues.append(Issue("error", type(e).__name__, detail=str(e)[:300]))
     report.passed = not report.issues

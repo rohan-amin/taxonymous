@@ -1,15 +1,16 @@
 """What the engine needs from the page, in the browser: OCR (Tesseract and PaddleOCR, on
 pools of workers), barcodes (zxing-wasm) and the vault's lock. The engine calls them as
 ordinary functions; each is a synchronous call to the page (worker.js syncCall, bridge.js),
-which does the work and wakes the engine with the answer.
+which does the work and wakes the engine with the answer. OCR is asked for and collected in
+two calls, so the page reads while the engine renders the next pages (`_run_all`).
 
 Imported first, by home.py and lane.py: it puts these in place before the engine loads.
 """
 
-import io
 import json
 import sys
 import types
+from collections import deque
 from pathlib import Path
 
 
@@ -49,9 +50,10 @@ class _Barcodes(types.ModuleType):
 
     @staticmethod
     def read_barcodes(img, formats=None):
-        buf = io.BytesIO()
-        img.save(buf, "PNG", compress_level=1)
-        found = call("barcodes", {"formats": BARCODES}, [buf.getvalue()])
+        # its grey pixels as they are: making a picture file of them, for the page to read
+        # back, was half of the time a page's barcode check took
+        found = call("barcodes", {"formats": BARCODES, "width": img.width, "height": img.height},
+                     [img.convert("L").tobytes()])
         point = lambda p: types.SimpleNamespace(x=p["x"], y=p["y"])  # noqa: E731
         return [types.SimpleNamespace(position=types.SimpleNamespace(
             top_left=point(p["topLeft"]), top_right=point(p["topRight"]),
@@ -68,19 +70,44 @@ from taxonymous import ocr  # noqa: E402
 
 
 def _run_all(jobs, tsv=False, done=None):
-    jobs = list(jobs)
-    out = call("ocr", {"psms": [psm for _, psm in jobs], "tsv": tsv}, [pic.data for pic, _ in jobs])
-    if done is not None:
-        for i in range(len(jobs)):
-            done(i)
-    return out
+    """The reads, in order, as `ocr._run_all` gives them. A picture goes to the page once,
+    with the reads wanted of it (the jobs for one picture come one after the other), and the
+    page answers at once with a ticket for each: it reads while the next pages are rendered
+    here. A read is collected when its turn comes; no more are asked for ahead than the page
+    says it has room for (`window`), so a long document's pictures are never all in memory."""
+    waiting = deque()  # tickets, in order
+    window = 8
+    given = 0
+    last, psms = None, []  # the picture whose jobs are being gathered, and their reads
+    for pic, psm in jobs:
+        if pic is not last:
+            if psms:
+                answer = call("ocr_submit", {"psms": psms, "tsv": tsv}, [last.data])
+                waiting.extend(answer["ids"])
+                window = answer["window"]
+            last, psms = pic, []
+            while len(waiting) >= window:
+                yield call("ocr_collect", {"id": waiting.popleft()})
+                if done is not None:
+                    done(given)
+                given += 1
+        psms.append(psm)
+    if psms:
+        waiting.extend(call("ocr_submit", {"psms": psms, "tsv": tsv}, [last.data])["ids"])
+    while waiting:
+        yield call("ocr_collect", {"id": waiting.popleft()})
+        if done is not None:
+            done(given)
+        given += 1
 
 
 def _read(pic, psm, tsv=False):
-    return _run_all([(pic, psm)], tsv)[0]
+    return next(iter(_run_all([(pic, psm)], tsv)))
 
 
-# the reads themselves: ocr.run_all still gives back a read made before in this cleaning
+# the reads themselves: ocr.stream still gives back a read made before in this cleaning. The
+# second engine is always there (Paddle, as "vision"), and a read by either engine (ocr.either)
+# is the page's to share out: whichever is free takes it (bridge.js)
 ocr._run_all, ocr.read, ocr.vision_on, ocr.require = _run_all, _read, (lambda: True), (lambda: None)
 
 

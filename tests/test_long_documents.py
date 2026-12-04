@@ -67,13 +67,23 @@ def test_150_page_statement_in_reasonable_time(tmp_path):
 
 
 def test_long_scans_are_read_a_few_pages_at_a_time(corpus, monkeypatch, tmp_path):
-    """Pages are dropped from memory once read and rendered again to be rebuilt; the
-    output is the same as reading them all at once."""
+    """Pages are rendered a little ahead of the reads coming back, dropped from memory once
+    read and rendered again to be rebuilt; the output is the same however far ahead that is."""
     src, manifest, profile = corpus
     matcher = ProfileMatcher(Profile.from_dict(profile))
-    monkeypatch.setattr(redact_mod, "OCR_BATCH", 1)
+    monkeypatch.setenv("TAXONYMOUS_WORKERS", "1")  # a read at a time: a page ahead at most
+    held = []
+    render = redact_mod._render
+
+    def rendered(page, only=None):
+        p = render(page, only)
+        held.append(p)
+        return p
+
+    monkeypatch.setattr(redact_mod, "_render", rendered)
     res = redact_file(src / "brokerage_scan.pdf", tmp_path, matcher, Vault(tmp_path / "v.json"))
     assert res.image_pages == [1, 2]
+    assert len(held) == 2 and all(p.img is None for p in held)  # each page's picture let go
     assert verify(res.pdf, matcher, [Known(f.kind, f.text) for f in res.findings], res.text).passed
 
 

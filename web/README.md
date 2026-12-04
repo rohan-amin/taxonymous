@@ -34,7 +34,13 @@ that old install and unregisters itself.
   `_headers`, and the service worker's headers on what it serves). Tesseract (tesseract.js,
   the same tessdata_fast model as natively) on a pool shared by every engine; PaddleOCR v5
   (`static/paddle-worker.js`, on the graphics card through WebGPU when there is one) in the
-  Mac's Vision's place; ZXing (zxing-wasm) for barcodes.
+  Mac's Vision's place; ZXing (zxing-wasm) for barcodes. OCR is asked for and collected in
+  two calls (`ocr_submit` answers at once with a ticket for each read, `ocr_collect` waits
+  for one), so the page reads while the engine renders the next pages; a read that either
+  engine may take (a text page's check) goes to whichever is free.
+- **`?profile`** on the app's address prints where each job's time went to the console: in
+  the engine (function names, calls, seconds) and in the page (reads by engine, barcodes).
+  Nothing of a document is in it.
 - **The vault** is held by the page and lent to one engine at a time, as the app's lanes
   share the vault file: a value gets the same label whichever engine sees it first.
 
@@ -59,3 +65,8 @@ The synthetic corpus (35 documents) cleaned and checked: 35 of 35 pass, labels a
 app's; 125 s with two lanes (the Mac app: 64 s). PaddleOCR alone missed details Tesseract
 caught, and docTR in Tesseract's place was no faster; the time left is mostly checking every
 page with the second engine on the graphics card.
+
+After the speed pass of 2026-12-04 (an M4 Pro, one document at a time): 30 pages of text
+57 s → 18 s; the same with a logo on every page 74 s → 22 s; 10 scanned pages 46 s → 25 s;
+10 tilted scanned pages 63 s → 25 s. Scans now wait on the second engine (two reads a page,
+one at a time: about 1.2 s each on a graphics card, 6.7 s without one).

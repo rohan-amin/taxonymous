@@ -15,7 +15,9 @@ const sha256 = async (buf) => hex(await crypto.subtle.digest("SHA-256", buf));
 
 // what the UI shows: a new object on every change (it compares them)
 // how fast this computer cleans a page, timed once on two sample pages (kept on this computer)
-const SPEED_KEY = "taxonymous-speed";
+// (a new key when cleaning itself gets faster: a time kept from before would be too long)
+const SPEED_KEY = "taxonymous-speed-2";
+try { localStorage.removeItem("taxonymous-speed"); } catch { /* nothing kept */ }
 let speed = null;
 try { speed = JSON.parse(localStorage.getItem(SPEED_KEY)); } catch { /* none kept */ }
 
@@ -476,6 +478,8 @@ window.addEventListener("beforeunload", (e) => {
 const LANES = Number(new URL(location.href).searchParams.get("lanes")) || Math.max(1, Math.min(
   (navigator.hardwareConcurrency || 2) >= 12 ? 3 : (navigator.hardwareConcurrency || 2) >= 8 ? 2 : 1,
   Math.floor((navigator.deviceMemory || 8) / 4)));
+// ?profile: each job's time, by where it went, in the console (lane.py `_profiled`, BRIDGE.stats)
+const PROFILE = new URL(location.href).searchParams.has("profile");
 let home = null;
 const lanes = [];
 let loaded = null;
@@ -585,7 +589,8 @@ function nextLane() {
     homeOf.set(job.stem, lane);
     lane.busy = true;
     lane.job = job.id;
-    lane.worker.postMessage({ type: "job", id: job.id, payload: job.payload, files: job.files },
+    if (PROFILE) { lane.began = performance.now(); BRIDGE.stats(true); }
+    lane.worker.postMessage({ type: "job", id: job.id, payload: job.payload, files: job.files, profile: PROFILE },
                             Object.values(job.files).map((b) => b.buffer));
   }
 }
@@ -593,6 +598,9 @@ function onLane(lane, m) {
   if (lane.dead) return;  // stopped: anything it sent on the way is no one's
   if (m.type === "progress") home.worker.postMessage({ type: "progress", id: m.id, progress: m.progress });
   else if (m.type === "done") {
+    if (PROFILE) {  // what the page did for this job (with one lane: ?lanes=1): seconds and counts only
+      console.log("[profile] page " + JSON.stringify({ seconds: +((performance.now() - lane.began) / 1000).toFixed(1), ...BRIDGE.stats() }));
+    }
     lane.busy = false;
     lane.job = null;
     const buffers = Object.values(m.result.outputs).filter(Boolean).map((b) => b.buffer);

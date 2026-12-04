@@ -19,9 +19,10 @@ from taxonymous.pipeline import Workspace
 ROOT = Path("/lane")
 
 
-def run(job_json: str, files) -> dict:
+def run(job_json: str, files, profile: bool = False) -> dict:
     """`files`: {path in the workspace: bytes}. Returns {"outputs": {name: bytes | None},
-    "error": str | None}, progress going to the page as it goes."""
+    "error": str | None}, progress going to the page as it goes. `profile`: where the time
+    went, printed to the browser's console (`_profiled`)."""
     from js import Object, postMessage
     from pyodide.ffi import to_js
 
@@ -41,11 +42,33 @@ def run(job_json: str, files) -> dict:
 
     error = None
     try:
-        lanes.run_job(ws, job["action"], job["stem"], job["forget"], True, lanes._Reporting(send))
+        args = (ws, job["action"], job["stem"], job["forget"], True, lanes._Reporting(send))
+        if profile:
+            _profiled(lanes.run_job, *args)
+        else:
+            lanes.run_job(*args)
     except Exception as e:  # reported on the document, as the app's own worker does
         error = f"{type(e).__name__}: {str(e)[:300]}"
     outputs = {name: (p.read_bytes() if p.exists() else None) for name, p in ws.outputs(job["stem"]).items()}
     return {"outputs": outputs, "error": error}
+
+
+def _profiled(func, *args) -> None:
+    """With ?profile on the app's address: where a job's time went in this engine, printed to
+    the browser's console. Function names, call counts and seconds only: nothing of the
+    document, so it can be copied out and shared."""
+    import cProfile
+    import io
+    import pstats
+    profiler = cProfile.Profile()
+    try:
+        profiler.runcall(func, *args)
+    finally:
+        out = io.StringIO()
+        stats = pstats.Stats(profiler, stream=out).strip_dirs()
+        stats.sort_stats("tottime").print_stats(40)
+        stats.sort_stats("cumulative").print_stats(r"\.py:", 60)
+        print("[profile] engine\n" + out.getvalue())
 
 
 def forget(stem: str) -> None:

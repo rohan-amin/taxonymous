@@ -62,7 +62,9 @@ export interface Report {
   pages: number;
   ocr?: boolean;
   notes?: string[];
-  engines?: string[][]; // each page's OCR engines: "Vision", "Tesseract"
+  // each page's OCR reads, by engine: "Vision", "Tesseract", and "Vision or Tesseract" for a
+  // text page's one read by whichever was free; two or more when its pictures were read too
+  engines?: string[][];
   pictures?: number[]; // pages that are pictures: scans, photos, rebuilt pages
   cleared?: number[]; // pages read with spots you cleared painted out
 }

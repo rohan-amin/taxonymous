@@ -15,21 +15,31 @@ import shutil
 import subprocess
 import tempfile
 import threading
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Callable, Iterable, Iterator
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
 import pymupdf
-from PIL import Image, ImageOps
+from PIL import Image
 
-from .pagetext import Line, PageText
+from .pagetext import Boxes, Line, PageText
 
 PASSES = ("3", "11")  # tesseract --psm: automatic layout, sparse text
 VISION = "vision"  # a read by macOS's Vision instead of Tesseract
+EITHER = "any:"  # a read by whichever engine is free: `either`
+
+
+def either(dense: bool) -> str:
+    """One read, by whichever engine is free: the check of a page whose text was taken out
+    of its text layer (the text check reads that; this read checks what the page shows).
+    The second engine reads it once. Tesseract reads a dense page (a statement, a letter) in
+    its layout mode, which reads dense text best, and a sparse one (a form) in both modes."""
+    return EITHER + ("3" if dense else "+".join(PASSES))
 
 
 def vision_on() -> bool:
@@ -73,6 +83,11 @@ class Picture:
     (PNM costs Tesseract about 12% more), several times faster to write than the default."""
     data: bytes
 
+    @cached_property
+    def key(self) -> bytes:
+        """What a read of it is remembered by: its exact pixels."""
+        return hashlib.sha1(self.data).digest()
+
 
 def picture(img: Image.Image) -> Picture:
     buf = io.BytesIO()
@@ -110,7 +125,16 @@ def _slots() -> threading.BoundedSemaphore:
 
 
 def read(pic: Picture, psm: str, tsv: bool = False) -> str:
-    """One read of a picture: Tesseract with that --psm, or Vision (psm VISION)."""
+    """One read of a picture: Tesseract with that --psm, or Vision (psm VISION), or
+    whichever there is (`either`: Vision when it's on, as the other engine than the text
+    layer's; else Tesseract's passes, one after the other)."""
+    if psm.startswith(EITHER):
+        if vision_on():
+            psm = VISION
+        elif tsv:
+            raise ValueError("a read by either engine has no word positions: ask one engine")
+        else:
+            return "\n".join(read(pic, p) for p in psm[len(EITHER):].split("+"))
     with _slots():
         if psm == VISION:
             return _vision(pic, tsv)
@@ -207,54 +231,78 @@ def memo() -> dict | None:
 
 def run_all(jobs: Iterable[tuple[Picture, str]], tsv: bool = False,
             done: Callable[[int], None] | None = None) -> list[str]:
-    """OCR (picture, psm) jobs in parallel, in order; `done(i)` is called as job i finishes.
-    `jobs` is pulled as workers free up, so a long document's pages are never all in
+    """OCR (picture, psm) jobs, in order: `stream`, as a list."""
+    return list(stream(jobs, tsv, done))
+
+
+def stream(jobs: Iterable[tuple[Picture, str]], tsv: bool = False,
+           done: Callable[[int], None] | None = None) -> Iterator[str]:
+    """Each (picture, psm) job's read, in order, as it's asked for; `done(i)` is called as job
+    i is given back. `jobs` is pulled a few ahead of the read being waited for: the next
+    pages are rendered while these are read, and a long document's pages are never all in
     memory at once (rendering stays on the calling thread). Inside `remember`, a read made
-    before is given back without reading again."""
+    before, or asked for earlier here, is given back without reading again."""
     seen = memo()
-    if seen is None:
-        return _run_all(jobs, tsv, done)
-    got: dict[int, str] = {}
-    sent: list[tuple[int, tuple]] = []  # the reads not made before: (job number, key)
+    # the jobs pulled and not yet given back, in order: each one's key, and whether it was sent
+    order: deque[tuple[tuple | None, bool]] = deque()
+    sending: set[tuple] = set()
 
     def new() -> Iterator[tuple[Picture, str]]:
-        for i, (pic, psm) in enumerate(jobs):
-            key = ("ocr", hashlib.sha1(pic.data).digest(), psm, tsv)
-            if key in seen:
-                got[i] = seen[key]
-                if done is not None:
-                    done(i)
+        for pic, psm in jobs:
+            key = ("ocr", pic.key, psm, tsv) if seen is not None else None
+            if key is not None and (key in seen or key in sending):
+                order.append((key, False))  # read before; or being read: it's back before its turn
             else:
-                sent.append((i, key))
+                if key is not None:
+                    sending.add(key)
+                order.append((key, True))
                 yield pic, psm
 
-    out = _run_all(new(), tsv, (lambda j: done(sent[j][0])) if done is not None else None)
-    for (i, key), text in zip(sent, out, strict=True):
-        got[i] = seen[key] = text
-    return [got[i] for i in range(len(got))]
+    fresh = iter(_run_all(new(), tsv))
+    ready: deque[str] = deque()  # reads back before their turn
+    i = 0
+    while True:
+        if not order:
+            try:
+                ready.append(next(fresh))  # pulls jobs (into `order`) until one is read
+            except StopIteration:
+                if not order:
+                    return
+        key, sent = order.popleft()
+        if sent:
+            text = ready.popleft() if ready else next(fresh)
+            if key is not None:
+                seen[key] = text
+                sending.discard(key)
+        else:
+            text = seen[key]
+        if done is not None:
+            done(i)
+        i += 1
+        yield text
 
 
 def _run_all(jobs: Iterable[tuple[Picture, str]], tsv: bool = False,
-             done: Callable[[int], None] | None = None) -> list[str]:
-    """The reads themselves (in the browser, the page's: web/engine/bridge.py)."""
+             done: Callable[[int], None] | None = None) -> Iterator[str]:
+    """The reads themselves, in order, started a few ahead of the one being waited for (in
+    the browser, the page's: web/engine/bridge.py)."""
     require()
     n = workers()
-    slots = threading.BoundedSemaphore(2 * n)
-
-    def one(i: int, pic: Picture, psm: str) -> str:
-        try:
-            out = read(pic, psm, tsv)
-        finally:
-            slots.release()
-        if done is not None:
-            done(i)
-        return out
+    waiting: deque[Future] = deque()
+    given = 0
     with ThreadPoolExecutor(max_workers=n) as pool:
-        futures = []
-        for i, (pic, psm) in enumerate(jobs):
-            slots.acquire()
-            futures.append(pool.submit(one, i, pic, psm))
-        return [f.result() for f in futures]
+        for pic, psm in jobs:
+            waiting.append(pool.submit(read, pic, psm, tsv))
+            while len(waiting) >= 2 * n:
+                yield waiting.popleft().result()
+                if done is not None:
+                    done(given)
+                given += 1
+        while waiting:
+            yield waiting.popleft().result()
+            if done is not None:
+                done(given)
+            given += 1
 
 
 def parse_tsv(tsv: str) -> list[Word]:
@@ -306,9 +354,18 @@ def page_text(words: list[Word], number: int, scale: float, matrix: pymupdf.Matr
     copy back to the original image), then times `scale`. Character boxes are the
     word box split evenly, close enough to cover a match inside a word. `fold`: digits
     misread as letters put back (one character for one, so either text has the same boxes)."""
-    pt = PageText(number=number)
-    chunks: list[str] = []
-    boxes: list[pymupdf.Rect | None] = []
+    folded, raw = page_texts(words, number, scale, matrix)
+    return folded if fold or raw is None else raw
+
+
+def page_texts(words: list[Word], number: int, scale: float, matrix: pymupdf.Matrix | None = None,
+               ) -> tuple[PageText, PageText | None]:
+    """`page_text` with digits put back, and as OCR gave it where that differs (else None):
+    the two share their boxes and lines."""
+    chunks: list[str] = []  # with digits put back
+    plain: list[str] = []  # as read
+    boxes: list[tuple[float, float, float, float] | None] = []
+    lines: list[Line] = []
     pos = 0
     for group in _lines(words):
         start = pos
@@ -316,41 +373,52 @@ def page_text(words: list[Word], number: int, scale: float, matrix: pymupdf.Matr
         for j, w in enumerate(group):
             if j:
                 chunks.append(" ")
+                plain.append(" ")
                 boxes.append(None)
                 pos += 1
-            r = pymupdf.Rect(w.rect)
             if matrix is not None:
-                r = r * matrix
-            x0, y0, x1, y1 = r.x0 * scale, r.y0 * scale, r.x1 * scale, r.y1 * scale
-            text = NUMBERISH_RE.sub(lambda m: _fold(m.group()), w.text) if fold else w.text
+                r = pymupdf.Rect(w.rect) * matrix
+                x0, y0, x1, y1 = r.x0 * scale, r.y0 * scale, r.x1 * scale, r.y1 * scale
+            else:
+                x0, y0, x1, y1 = (v * scale for v in w.rect)
+            text = NUMBERISH_RE.sub(lambda m: _fold(m.group()), w.text)
             step = (x1 - x0) / len(text)
-            for k, c in enumerate(text):
-                chunks.append(c)
-                boxes.append(pymupdf.Rect(x0 + k * step, y0, x0 + (k + 1) * step, y1))
-                pos += 1
+            chunks.append(text)
+            plain.append(w.text)
+            boxes.extend((x0 + k * step, y0, x0 + (k + 1) * step, y1) for k in range(len(text)))
+            pos += len(text)
             rect |= pymupdf.Rect(x0, y0, x1, y1)
-        pt.lines.append(Line(start, pos, rect))
+        lines.append(Line(start, pos, rect))
         chunks.append("\n")
+        plain.append("\n")
         boxes.append(None)
         pos += 1
-    pt.text = "".join(chunks)
-    pt.boxes = boxes
-    return pt
-
-
-def _skew_score(img: Image.Image) -> float:
-    rows = img.resize((1, img.height), Image.Resampling.BOX).tobytes()
-    return sum((a - b) ** 2 for a, b in zip(rows, rows[1:], strict=False))
+    shared = Boxes(boxes)
+    folded = PageText(number, "".join(chunks), shared, lines)
+    as_read = "".join(plain)
+    return folded, (PageText(number, as_read, shared, lines) if as_read != folded.text else None)
 
 
 def skew(img: Image.Image) -> float:
     """How far a scan/photo is tilted, in degrees (PIL's rotate() undoes it): text
-    rows give the sharpest horizontal projection profile when level."""
-    small = ImageOps.invert(img.convert("L").resize((800, max(1, int(img.height * 800 / img.width)))))
-    small = small.point(lambda v: 255 if v > 110 else 0)
+    rows give the sharpest horizontal projection profile when level. Each angle is scored
+    from where the dark pixels' rows land once turned (no image is turned: that was a
+    large part of reading a page): half degrees first, then tenths around the best."""
+    small = img.convert("L").resize((800, max(1, int(img.height * 800 / img.width))))
+    dark = np.asarray(small) < 145  # as it was: inverted, and ink where that is over 110
+    height, width = dark.shape
+    ys, xs = np.nonzero(dark)
+    if not len(ys):
+        return 0.0
+    ys = ys - (height - 1) / 2
+    xs = xs - (width - 1) / 2
 
     def score(a: float) -> float:
-        return _skew_score(small.rotate(a, resample=Image.Resampling.BILINEAR))
+        r = np.radians(a)
+        rows = np.rint(ys * np.cos(r) - xs * np.sin(r) + (height - 1) / 2).astype(np.int64)
+        rows = rows[(rows >= 0) & (rows < height)]
+        profile = np.bincount(rows, minlength=height).astype(np.float64)
+        return float(np.sum(np.diff(profile) ** 2))
 
     angle = max((a / 2 for a in range(-20, 21)), key=score)
     return max((angle + d / 10 for d in range(-5, 6)), key=score)
@@ -358,31 +426,34 @@ def skew(img: Image.Image) -> float:
 
 def _long_runs(dark: np.ndarray, length: int) -> np.ndarray:
     """The pixels of each row that are in a run of at least `length` dark pixels."""
-    padded = np.zeros((dark.shape[0], dark.shape[1] + 2), dtype=np.int8)
+    height, width = dark.shape
+    padded = np.zeros((height, width + 2), dtype=np.int8)
     padded[:, 1:-1] = dark
     edges = np.diff(padded, axis=1)
-    out = np.zeros(dark.shape, dtype=bool)
-    for y, x in zip(*np.nonzero(edges == 1), strict=True):
-        end = x + np.argmax(edges[y, x:] == -1)
-        if end - x >= length:
-            out[y, x:end] = True
-    return out
+    # every run's start and the pixel after its end: row by row, so the two lists pair up
+    ys, starts = np.nonzero(edges == 1)
+    ends = np.nonzero(edges == -1)[1]
+    long = ends - starts >= length
+    if not long.any():
+        return np.zeros(dark.shape, dtype=bool)
+    marks = np.zeros((height, width + 1), dtype=np.int8)
+    marks[ys[long], starts[long]] = 1
+    marks[ys[long], ends[long]] = -1  # never where another run starts: a light pixel is between
+    return np.cumsum(marks, axis=1, dtype=np.int8)[:, :width] > 0
 
 
 def _ink(dark: np.ndarray) -> tuple[int, int, int, int] | None:
     """The box of the band of rows holding the most ink (text, rather than a dashed rule
     or a scrap of the next row)."""
     rows = dark.sum(axis=1)
-    bands, start = [], None
-    for y, n in enumerate([*rows, 0]):
-        if n and start is None:
-            start = y
-        elif not n and start is not None:
-            bands.append((rows[start:y].sum(), start, y))
-            start = None
-    if not bands:
+    inked = np.zeros(len(rows) + 2, dtype=np.int8)
+    inked[1:-1] = rows > 0
+    edges = np.diff(inked)
+    starts, ends = np.nonzero(edges == 1)[0], np.nonzero(edges == -1)[0]
+    if not len(starts):
         return None
-    _, y0, y1 = max(bands)
+    sums = np.add.reduceat(rows, starts)  # the rows between two bands have no ink to add
+    _, y0, y1 = max(zip(sums.tolist(), starts.tolist(), ends.tolist(), strict=True))
     cols = np.nonzero(dark[y0:y1].any(axis=0))[0]
     return int(cols[0]), y0, int(cols[-1]) + 1, y1
 

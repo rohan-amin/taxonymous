@@ -42,8 +42,6 @@ const ready = (async () => {
 
 async function pixels(png) {
   const bmp = await createImageBitmap(new Blob([png], { type: "image/png" }));
-  const c = new OffscreenCanvas(bmp.width, bmp.height);
-  c.getContext("2d").drawImage(bmp, 0, 0);
   return { bmp, w: bmp.width, h: bmp.height };
 }
 
@@ -59,9 +57,12 @@ function tensor(rgba, w, h, mean, std) {
   return new ort.Tensor("float32", out, [1, 3, h, w]);
 }
 
+// a part of the page, scaled, as pixels. The canvas is kept in memory, not on the graphics
+// card: its pixels are read straight back, a few hundred times a page (once per line), and
+// each read back from the card was a wait.
 function draw(bmp, sx, sy, sw, sh, w, h) {
   const c = new OffscreenCanvas(w, h);
-  const ctx = c.getContext("2d");
+  const ctx = c.getContext("2d", { willReadFrequently: true });
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, w, h);
   ctx.drawImage(bmp, sx, sy, sw, sh, 0, 0, w, h);
