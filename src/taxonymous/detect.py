@@ -125,8 +125,13 @@ def date_patterns(value: str) -> list[str]:
 IDENTIFIER_KINDS = ("SSN", "EIN", "TIN", "ACCT", "CARD", "ROUTING", "ID", "PHONE")
 
 
-UNIT_WORDS = r"apartment|apt|unit|suite|ste|floor|fl|room|rm|building|bldg|lot|space|spc"
+UNIT_WORDS = r"apartment|apt|unit|suite|ste|floor|flr|fl|room|rm|building|bldg|lot|space|spc"
 UNIT_RE = re.compile(rf"(?:{UNIT_WORDS})\.?", IC)
+FLOOR_WORDS = r"floor|flr|fl"
+FLOOR_RE = re.compile(rf"(?:{FLOOR_WORDS})\.?", IC)
+ORDINALS = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth",
+            "eleventh", "twelfth"]
+ORDINAL_RE = re.compile(rf"\d+(?:st|nd|rd|th)?|{'|'.join(ORDINALS)}", IC)
 SHORT = 7  # digits: a shorter number on its own also turns up by chance in a file's drawing code
 YEAR_RE = re.compile(r"(?:19|20)\d\d")
 
@@ -189,22 +194,15 @@ class ProfileMatcher:
             for part in (_city_part(a.city), _zip_part(a.zip)):
                 if part:
                     self.address_parts.setdefault(part, set()).add(key)
-            words = a.street.split()
-            # the unit ("Apt 1007", "Apartment APT 1007", "#4B") is printed on a line of its own
-            # as often as after the street: each is found on its own
-            # with a street before it ("100 Unit Road" has none)
-            at = next((i for i, w in enumerate(words)
-                       if i > 1 and (UNIT_RE.fullmatch(w) or w.startswith("#"))), None)
-            if at is not None and not UNIT_RE.fullmatch(words[-1]):
-                words, unit = words[:at], words[at:][-1].lstrip("#")
-                if unit:
-                    add(rf"(?<!\w)(?:(?:{UNIT_WORDS})\.?\s*#?|#)\s*{re.escape(unit)}(?!\w)", "ADDR", key)
-            if words:
-                parts = [re.escape(w) for w in words[:-1]]
-                suffix = words[-1].rstrip(".").lower()
-                alias = next((g for g in _SUFFIX_GROUPS if suffix in g), [re.escape(suffix)])
-                parts.append("(?:" + "|".join(alias) + r")\.?")
-                add(r"\b" + r"\s+".join(parts) + r"(?!\w)", "ADDR", key)
+            street, unit = _street_parts(a.street)
+            # the unit ("Apt 1007", "Suite 500", "5th Floor") is printed on a line of its own as
+            # often as after the street: it's found on its own, and with the street before it
+            # on the same line it's one value with it ("2150 Post Rd, 5th Fl")
+            if unit:
+                add(rf"(?<!\w){unit}(?!\w)", "ADDR", key)
+            if street:
+                add(rf"\b{street}(?:(?:[ \t]*,[ \t]*|[ \t]+){unit})?(?!\w)" if unit else rf"\b{street}(?!\w)",
+                    "ADDR", key)
             # a form prints them in boxes of their own ("SCARSDALE" | "NY" | "10583"), and its
             # state and ZIP can run together ("NY10583"); a state alone ("NY") is everywhere
             if a.state and a.zip and not profile.keep_state:  # else the state stays readable: city and ZIP go
@@ -347,6 +345,58 @@ _SUFFIX_GROUPS = [["st", "street"], ["ave", "avenue"], ["ln", "lane"], ["ct", "c
                   ["dr", "drive"], ["blvd", "boulevard"], ["pl", "place"], ["ter", "terrace"],
                   ["cir", "circle"], ["pkwy", "parkway"], ["hwy", "highway"], ["trl", "trail"],
                   ["sq", "square"], ["way"]]
+# a street's words as documents shorten them, each way round ("N Main St" and "North Main Street")
+_STREET_WORDS = [*_SUFFIX_GROUPS, ["n", "north"], ["s", "south"], ["e", "east"], ["w", "west"],
+                 ["ne", "northeast"], ["nw", "northwest"], ["se", "southeast"], ["sw", "southwest"],
+                 ["hts", "heights"], ["mt", "mount"], ["ft", "fort"], ["tpke", "turnpike"]]
+
+
+def _ordinal(word: str) -> str:
+    """A floor's number as a pattern, however it's written: "5th", "5", "Fifth"."""
+    w = word.lower().rstrip(".")
+    n = str(ORDINALS.index(w) + 1) if w in ORDINALS else re.sub(r"\D", "", w)
+    spelled = f"|{ORDINALS[int(n) - 1]}" if 0 < int(n) <= len(ORDINALS) else ""
+    return rf"(?:{n}(?:st|nd|rd|th)?{spelled})"
+
+
+def _street_parts(street: str) -> tuple[str, str]:
+    """A street address as two patterns: the street ("2150 Post Road", printed "2150 POST RD"
+    too), and its unit, if it has one ("5th Floor", printed "5th Fl", "Fl 5" or "Fifth Floor";
+    "Suite 500" as "Ste. 500" or "#500"). Either can be empty."""
+    words = street.replace(",", " ").split()
+    at = None  # where the unit starts: not in the first two words ("100 Unit Road" has none)
+    for i, w in enumerate(words):
+        if i < 2:
+            continue
+        if w.startswith("#") and w.lstrip("#"):
+            at = i
+            break
+        if UNIT_RE.fullmatch(w) and i + 1 < len(words):
+            at = i
+            break
+        if ORDINAL_RE.fullmatch(w.rstrip(".")) and i + 1 < len(words) and FLOOR_RE.fullmatch(words[i + 1]):
+            at = i
+            break
+    unit = ""
+    if at is not None:
+        rest = words[at:]
+        floors = f"(?:{FLOOR_WORDS})\\.?"
+        if ORDINAL_RE.fullmatch(rest[0].rstrip(".")) and not rest[0].startswith("#"):  # "5th Floor"
+            n = _ordinal(rest[0])
+            unit = rf"(?:{n}\.?\s*{floors}|{floors}\s*#?{n})"
+        else:  # "Apt 1007", "Apartment APT 1007", "#4B", "Floor 5"
+            ident = rest[-1].lstrip("#")
+            forms = [rf"(?:(?:{UNIT_WORDS})\.?\s*#?|#)\s*{re.escape(ident)}"]
+            if any(FLOOR_RE.fullmatch(w) for w in rest[:-1]) and ORDINAL_RE.fullmatch(ident):
+                forms.append(rf"{_ordinal(ident)}\.?\s*{floors}")  # "Floor 5" printed "5th Fl"
+            unit = "(?:" + "|".join(forms) + ")"
+        words = words[:at]
+    parts = []
+    for w in words:
+        bare = w.rstrip(".").lower()
+        alias = next((g for g in _STREET_WORDS if bare in g), None)
+        parts.append(("(?:" + "|".join(alias) + ")" if alias else re.escape(w.rstrip("."))) + r"\.?")
+    return r"(?:\s*,\s*|\s+)".join(parts), unit
 
 
 # ---------------------------------------------------------------- patterns

@@ -187,8 +187,31 @@ def test_an_address_s_unit_is_found_apart_from_its_street(street):
         {"street": street, "city": "Tacoma", "state": "WA", "zip": "98458"}]})
     assert texts_of(["5842 FENWICK AVENUE", "APT 1007, TACOMA, WA 98458"], profile) == [
         "5842 FENWICK AVENUE", "APT 1007", "TACOMA, WA 98458"]
-    assert texts_of(["5842 Fenwick Ave., Unit #1007"], profile) == ["5842 Fenwick Ave.", "Unit #1007"]
+    # after the street on its line: one value with it (one label, not two)
+    assert texts_of(["5842 Fenwick Ave., Unit #1007"], profile) == ["5842 Fenwick Ave., Unit #1007"]
     assert texts_of(["Total 1007", "Room for 1007"], profile) == []
+
+
+FLOOR = Profile.from_dict({"preparers": [{"name": "Jordan Q Okafor", "street": "2150 Post Road, 5th Floor",
+                                          "city": "Fairfield", "state": "CT", "zip": "06824"}]})
+
+
+@pytest.mark.parametrize("line", [
+    "2150 Post Road, 5th Floor", "2150 Post Road, 5th Fl", "2150 Post Road, 5th Fl.",
+    "2150 POST RD., 5TH FL.", "2150 Post Rd 5th Flr", "2150 Post Road, Fl 5", "2150 Post Road, Floor 5",
+    "2150 Post Road, Fifth Floor",
+])
+def test_a_floor_is_found_however_it_is_shortened(line):
+    """The preparer's "2150 Post Road, 5th Floor" printed "2150 Post Road, 5th Fl" went
+    unremoved: the street and its unit match in any of their usual spellings, as one value."""
+    assert texts_of([line], FLOOR) == [line]
+
+
+def test_a_street_and_its_floor_are_found_apart():
+    assert texts_of(["2150 Post Road", "5th Fl", "Fairfield, CT 06824"], FLOOR) == [
+        "2150 Post Road", "5th Fl", "Fairfield", "06824"]
+    lookalikes = ["25th Floor", "12150 Post Road", "2150 Post Roadway", "Post Road", "5 floors"]
+    assert texts_of(lookalikes, FLOOR) == []
 
 
 def test_a_street_named_like_a_unit_is_still_a_street():

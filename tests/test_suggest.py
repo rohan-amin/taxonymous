@@ -74,6 +74,8 @@ def test_a_click_grows_to_the_whole_value():
     assert grow(words, [2]) == [1, 2]
     words = row("PAYER", "736", "Quarry", "Ct", "Suite", "4")
     assert grow(words, [2]) == [1, 2, 3, 4, 5]
+    words = row("2150", "Post", "Road,", "5th", "Fl")  # a floor, as preparers print it
+    assert grow(words, [1]) == [0, 1, 2, 3, 4]
     words = row("Madison,", "WI", "53780")
     assert grow(words, [0]) == [0, 1, 2]
     # a form's first-name box and last-name box, on one row with a gap between

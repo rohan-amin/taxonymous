@@ -17,7 +17,9 @@ STREET = re.compile(
     r"^\d+[A-Za-z]?\s+(?:[NSEW]\.?\s+)?[\w.' -]*?\b(?:st|street|ave|avenue|rd|road|dr|drive|ln|lane|blvd|"
     r"boulevard|way|ct|court|pl|place|pkwy|parkway|cir|circle|ter|terrace|hwy|highway|loop|trl|trail|sq)\b",
     re.I)
-STREET_LINE = re.compile(STREET.pattern + r"\.?(?:,?\s+(?:apt|unit|suite|ste|#)\.?\s*#?\w+)?$", re.I)
+# with its unit: "Apt 4B", "Suite 500", "#4B", "Floor 5", "5th Fl"
+STREET_LINE = re.compile(STREET.pattern + r"\.?(?:,?\s+(?:(?:apt|unit|suite|ste|fl|flr|floor|#)\.?\s*#?\w+"
+                         r"|\d+(?:st|nd|rd|th)?\s+(?:fl|flr|floor)\.?))?$", re.I)
 CITY_LINE = re.compile(r"^(?P<city>[A-Za-z][A-Za-z .'-]*?),?\s+(?P<state>[A-Z]{2})\s+"
                        r"(?P<zip>\d{5}(?:-\d{4})?)$")
 PHONE = re.compile(r"^(?:\+?1[\s.-]?)?(?:\(\d{3}\)\s?|\d{3}[\s.-])\d{3}[\s.-]\d{4}$")  # punctuated like one
