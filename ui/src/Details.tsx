@@ -162,6 +162,7 @@ export function Details({ onSaved, onRunAll, back }: { onSaved: () => void; onRu
         <p className="muted">Where you live now, and anywhere you lived during the year.</p>
         {form.addresses.map((a, i) => (
           <div className="row" key={i} data-testid="address">
+            <div className="row-fields">
             <Field label="Street" error={errors[`addresses.${i}.street`]} wide>
               <input value={a.street} placeholder="e.g. 123 Main St Apt 4" {...quiet}
                      onChange={(e) => setAddress(i, { street: e.target.value })} />
@@ -186,6 +187,7 @@ export function Details({ onSaved, onRunAll, back }: { onSaved: () => void; onRu
                 {ADDRESS_TYPES.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
               </select>
             </Field>
+            </div>
             <button type="button" className="remove" title="Remove this address" aria-label="Remove this address"
                     onClick={() => remove("addresses", i)}>×</button>
           </div>
@@ -201,6 +203,7 @@ export function Details({ onSaved, onRunAll, back }: { onSaved: () => void; onRu
           <p className="muted">{hint}</p>
           {(form[key] as unknown as Row[]).map((r, i) => (
             <div className="row" key={i} data-testid={`record-${key}`}>
+              <div className="row-fields">
               {fields.map(({ f, label, placeholder, secret: isSecret, wide, format }) => (
                 <Field key={f} label={label} error={errors[`${key}.${i}.${f}`]} wide={wide}>
                   <FormattedInput format={format} className={isSecret ? secret : ""} value={r[f] ?? ""}
@@ -216,7 +219,7 @@ export function Details({ onSaved, onRunAll, back }: { onSaved: () => void; onRu
                       : <option key="" value="">Not set</option>)}
                   </select>
                 </Field>
-                <Field label="Owner">
+                <Field label="Owner" className="owner">
                   <select value={r.owner ?? ""} onChange={(e) => setRecord(key, i, { owner: e.target.value })}>
                     {OWNERS.slice(0, 1).map(([v, label]) => <option key={v} value={v}>{label}</option>)}
                     {form.people.filter((p) => p.id && p.name.trim()).map((p) => (
@@ -225,6 +228,7 @@ export function Details({ onSaved, onRunAll, back }: { onSaved: () => void; onRu
                   </select>
                 </Field>
               </>}
+              </div>
               <button type="button" className="remove" title={`Remove this ${noun}`} aria-label={`Remove this ${noun}`}
                       onClick={() => remove(key, i)}>×</button>
             </div>
