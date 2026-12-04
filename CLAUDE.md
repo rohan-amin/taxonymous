@@ -39,7 +39,7 @@ Open-source tool that scrubs sensitive information from tax documents (1099s, W-
 - **Document-agnostic:** engine scrubs PII from any document with generic matching; no per-form layouts or special cases. Test corpus: W-2, 1099 family (incl. 1099-G), brokerage consolidated statements, K-1s (+ attached statements), draft Schedule H, IRA statements/5498, DAF documentation, receipts.
 - **GitHub:** `git@github.com:rohan-amin/taxonymous.git` via single-repo SSH deploy key (`~/.ssh/taxonymous_deploy`, set in repo-local `core.sshCommand`). No `gh` CLI auth. Don't push without asking.
 - **Build plan:** `docs/PLAN.md`.
-- **Location:** stays in Dropbox. Dependency and build folders (`.venv`, `node_modules`, `web/dist`, `web/.downloads`) are excluded from Dropbox sync (`xattr -w 'com.apple.fileprovider.ignore#P' 1 DIR`); `web/build.py` empties `web/dist` rather than removing it, so it keeps the flag. Without it Dropbox swapped older copies of rebuilt files back in.
+- **Location (2026-12-03, user's choice):** `~/Code/taxonymous`, outside any sync folder, with GitHub as the backup (push to keep work safe). It lived in Dropbox, then Google Drive; neither should hold `.git` or the dependency and build folders (`.venv`, `node_modules`, `web/dist`, `web/.downloads`), which now never sync. `web/build.py` still empties `web/dist` rather than removing it (harmless; it kept Dropbox's ignore flag).
 
 ## Commands
 

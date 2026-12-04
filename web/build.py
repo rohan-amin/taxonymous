@@ -101,8 +101,8 @@ def fetch(url: str) -> bytes:
 
 
 def main() -> None:
-    # emptied, not removed: the folder keeps its flag that keeps it out of Dropbox (the project
-    # lives in Dropbox, which otherwise swaps older copies of rebuilt files back in)
+    # emptied, not removed: the folder keeps any flag set on it (it once kept web/dist out of
+    # Dropbox sync, when the project lived there)
     DIST.mkdir(exist_ok=True)
     for child in DIST.iterdir():
         shutil.rmtree(child) if child.is_dir() else child.unlink()
