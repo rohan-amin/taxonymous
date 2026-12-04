@@ -8,17 +8,21 @@ work on a core of its own. The cores' OCR reads are shared out between the lanes
 
 A helper is given one job at a time as a line of JSON and answers with lines that start
 with MARK: progress as it goes, then the outcome. Anything else it prints is ignored.
+It keeps each document's OCR reads for the next time that document comes to it
+(ocr.remember); {"action": "forget", "root": ..., "stem": ...} lets one go (no answer).
 """
 
 import json
 import os
 import subprocess
 import sys
+import threading
 from collections.abc import Callable
 from pathlib import Path
 
+from . import ocr
 from .detect import ProfileMatcher
-from .pipeline import Workspace, process, reverify
+from .pipeline import Workspace, process, reads_of, reverify
 from .profile import Profile
 from .progress import Progress
 from .vault import Vault
@@ -75,6 +79,7 @@ class Lane:
     def __init__(self, ocr_slots: int):
         self.ocr_slots = ocr_slots
         self.proc: subprocess.Popen | None = None
+        self.writing = threading.Lock()  # a job and a `forget` may be sent from different threads
 
     def _start(self) -> subprocess.Popen:
         if self.proc is None or self.proc.poll() is not None:
@@ -87,8 +92,7 @@ class Lane:
             on_progress: Callable[[dict], None]) -> None:
         proc = self._start()
         job = {"root": str(ws.root), "action": action, "stem": stem, "forget": forget, "ocr": ocr}
-        proc.stdin.write(json.dumps(job) + "\n")
-        proc.stdin.flush()
+        self._send(proc, job)
         for line in proc.stdout:
             if not line.startswith(MARK):
                 continue  # a library talking
@@ -101,6 +105,21 @@ class Lane:
                 return
         self.proc = None
         raise RuntimeError("the cleaning process stopped unexpectedly")
+
+    def _send(self, proc: subprocess.Popen, msg: dict) -> None:
+        with self.writing:
+            proc.stdin.write(json.dumps(msg) + "\n")
+            proc.stdin.flush()
+
+    def forget(self, ws: Workspace, stem: str) -> None:
+        """Let go of a document's kept OCR reads (it was removed). One the helper is busy with
+        another job reads after that job, before its next."""
+        proc = self.proc
+        if proc is not None and proc.poll() is None:
+            try:
+                self._send(proc, {"action": "forget", "root": str(ws.root), "stem": stem})
+            except (BrokenPipeError, OSError, ValueError):  # it stopped meanwhile: its reads went with it
+                pass
 
     def kill(self) -> None:
         """Stop the job it's on, at once (its document was removed): the process ends where
@@ -157,6 +176,9 @@ def serve() -> None:
 
     for line in sys.stdin:
         job = json.loads(line)
+        if job["action"] == "forget":
+            ocr.forget(reads_of(Workspace(Path(job["root"])), job["stem"]))
+            continue
         error = None
         try:
             run_job(Workspace(Path(job["root"])), job["action"], job["stem"], job["forget"], job["ocr"],

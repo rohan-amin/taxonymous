@@ -159,11 +159,17 @@ def allowed_values(vault: Vault, overrides: Overrides) -> set[str]:
     return {v for ph in overrides.keep for v in vault.entries.get(ph, {}).get("values", [])}
 
 
+def reads_of(ws: Workspace, stem: str) -> str:
+    """The name a document's kept OCR reads go by (ocr.remember): its workspace and its id."""
+    return f"{ws.root}\0{stem}"
+
+
 def process(src: Path, ws: Workspace, matcher: ProfileMatcher, vault: Vault, ocr: bool = True,
             release: bool = True, progress: Progress = NONE) -> Outcome:
     """Redact and verify one file. `release` copies it to ready-to-upload/ when it passes;
     the review UI releases separately, on export."""
-    with ocr_mod.remember():  # a second look reads again only what changed
+    # a second look, or the next cleaning (a box drawn, a detail added), reads again only what changed
+    with ocr_mod.remember(reads_of(ws, ws.stem(Path(src)))):
         return _process(src, ws, matcher, vault, ocr, release, progress)
 
 
@@ -283,7 +289,8 @@ def reverify(ws: Workspace, stem: str, matcher: ProfileMatcher, vault: Vault, oc
     for old in ws.stale(stem):
         old.unlink(missing_ok=True)
     overrides = Overrides.load(ws.overrides_path(stem))
-    report = _verify(ws, stem, matcher, vault, overrides, [], ocr, None, progress)
+    with ocr_mod.remember(reads_of(ws, stem)):  # pages with no spot cleared are the pixels checked last time
+        report = _verify(ws, stem, matcher, vault, overrides, [], ocr, None, progress)
     write_json(ws.outputs(stem)["report"], report.to_json())
     return report
 

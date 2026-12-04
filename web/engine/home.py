@@ -45,7 +45,7 @@ class BrowserWorker(api.Worker):
         self.pending, self.running, self.errors = [], {}, {}
         self.batch, self.pages, self.per_page, self.unfinished = set(), {}, None, 0
         self.speed, self.mix = None, {}
-        self.lane_of = {}
+        self.lane_of, self.home, self.cleaned = {}, {}, set()  # which lane a document goes to is the page's
         self.free = lanes
         self.next_id = 0
 
@@ -57,16 +57,18 @@ class BrowserWorker(api.Worker):
         """As the app's: waiting jobs dropped, a running one stopped (the page ends its lane's
         engine and starts a new one). Nothing waits here (one thread): the job's outputs
         are never taken in once it's stopped (_lane), so the document's files can go now."""
+        from js import forgetLaneDoc
         with self.cv:
             self._drop(stem)
+            self.cleaned.discard(stem)
             progress = self.running.get(stem)
-            if progress is None:
-                return
-            progress.cancel()
-            job_id = _lane_ids.get(stem)
-            if job_id is not None:
-                from js import cancelLaneJob
-                cancelLaneJob(job_id)
+            if progress is not None:
+                progress.cancel()
+                job_id = _lane_ids.get(stem)
+                if job_id is not None:
+                    from js import cancelLaneJob
+                    cancelLaneJob(job_id)
+        forgetLaneDoc(stem)  # the OCR reads a lane kept for it, let go
 
     def _start(self) -> None:
         while self.free > 0:

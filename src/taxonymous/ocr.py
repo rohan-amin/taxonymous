@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -138,20 +139,65 @@ def tesseract(pic: Picture, psm: str, tsv: bool = False) -> str:
 
 _local = threading.local()
 
+# each document's reads, kept after its cleaning for the next one (a box drawn, a detail
+# added, Clean again): only what's new on the page is read again. In memory only, never
+# written: they hold what the original pages say. The documents worked on last are kept,
+# up to KEEP_BYTES in all; a document removed is forgotten (`forget`).
+KEEP_BYTES = 96 * 2**20  # about 160 KB a scanned page: a 500-page scan
+_kept: OrderedDict[str, tuple[dict, int]] = OrderedDict()  # document -> (reads, bytes)
+_kept_lock = threading.Lock()
+
 
 @contextmanager
-def remember() -> Iterator[None]:
+def remember(document: str | None = None) -> Iterator[None]:
     """Within it (one document's cleaning, on this thread): a picture is read once by each
     engine. A second look cleans and checks the whole document again, and most of its pages
-    are the same pixels as the first time: their reads are taken from the first."""
-    outer = getattr(_local, "memo", None)
-    if outer is None:
-        _local.memo = {}
+    are the same pixels as the first time: their reads are taken from the first. With
+    `document`, the reads of its last cleaning (here, in this process) are taken up too, and
+    kept for its next. A read is found by its picture's exact pixels and the engine that
+    made it, so one taken up is the read the picture would get again."""
+    if getattr(_local, "memo", None) is not None:
+        yield
+        return
+    with _kept_lock:
+        taken = _kept.pop(document, None) if document else None
+    _local.memo = taken[0] if taken else {}
     try:
         yield
     finally:
-        if outer is None:
-            _local.memo = None
+        seen, _local.memo = _local.memo, None
+        if document:
+            _keep(document, seen)
+
+
+def _size(seen: dict) -> int:
+    return sum(len(v) if isinstance(v, str) else 48 * (len(v) + 1) for v in seen.values()) + 120 * len(seen)
+
+
+def _keep(document: str, seen: dict) -> None:
+    """A document's reads, kept as the latest; the oldest let go past KEEP_BYTES (the latest
+    too, when it's more than that alone)."""
+    size = _size(seen)
+    with _kept_lock:
+        if size > KEEP_BYTES:
+            return
+        _kept[document] = (seen, size)
+        total = sum(n for _, n in _kept.values())
+        while total > KEEP_BYTES:
+            _, (_, n) = _kept.popitem(last=False)
+            total -= n
+
+
+def forget(document: str) -> None:
+    """A document's kept reads, let go (it was removed)."""
+    with _kept_lock:
+        _kept.pop(document, None)
+
+
+def kept() -> dict[str, int]:
+    """The documents whose reads are kept, oldest first, with their size in bytes (tests)."""
+    with _kept_lock:
+        return {d: n for d, (_, n) in _kept.items()}
 
 
 def memo() -> dict | None:

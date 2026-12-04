@@ -34,6 +34,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
+from . import files
+
 
 @dataclass
 class Person:
@@ -417,8 +419,9 @@ def save(d: dict, path: Path) -> None:
     """Write a cleaned profile, readable by this user only."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
-    tmp.touch(mode=0o600)
-    tmp.chmod(0o600)
-    tmp.write_text(json.dumps(d, indent=2) + "\n")
-    tmp.replace(path)
+
+    def write(tmp: Path) -> None:  # a temporary file of its own: lanes upgrading an old profile at once
+        tmp.touch(mode=0o600)
+        tmp.chmod(0o600)
+        tmp.write_text(json.dumps(d, indent=2) + "\n")
+    files.replace_with(path, write)

@@ -100,10 +100,11 @@ from pydantic import BaseModel
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import lanes as lanes_mod
+from . import ocr as ocr_mod
 from .detect import ProfileMatcher
 from .merge import last as last_merge
 from .merge import merge
-from .pipeline import Workspace, export
+from .pipeline import Workspace, export, reads_of
 from .profile import Profile, add_item, clean
 from .profile import save as save_profile
 from .progress import Cancelled, Progress
@@ -144,7 +145,10 @@ def merge_id(folder: str) -> str:
 class Worker:
     """Runs jobs in lanes (see `lanes`), as many at once as the computer has room for. A
     document is only ever in one lane at a time, and a merge runs alone, once everything
-    queued before it is done (it joins their outputs); nothing queued after it starts first."""
+    queued before it is done (it joins their outputs); nothing queued after it starts first.
+    A document goes back to the lane that cleaned it last, which keeps its OCR reads
+    (ocr.remember): cleaning it again reads only what changed. Another lane takes it only
+    while that one is busy."""
 
     def __init__(self, ws: Workspace, ocr: bool = True, lanes: int | None = None):
         self.ws, self.ocr = ws, ocr
@@ -164,6 +168,8 @@ class Worker:
         self.mix: dict[str, tuple[int, int]] = {}  # each waiting or running job's text and picture pages
         self.unfinished = 0
         self.lane_of: dict[str, lanes_mod.Lane | None] = {}  # the lane each running job is in
+        self.home: dict[str, lanes_mod.Lane | None] = {}  # the lane each document was last in
+        self.cleaned: set[str] = set()  # cleaned since the app started: a new pace only the first time
         helpers = [None] if self.lanes == 1 else [lanes_mod.Lane(lanes_mod.ocr_share(self.lanes))
                                                   for _ in range(self.lanes)]
         for n, helper in enumerate(helpers):
@@ -190,17 +196,23 @@ class Worker:
     def cancel(self, stem: str) -> None:
         """Stop cleaning a document (it's being removed): its waiting jobs are dropped and a
         running one stops where it is (its lane's process ended; in this process, at its next
-        step). Returns once it has stopped, so nothing of it is written after."""
+        step). Returns once it has stopped, so nothing of it is written after. The OCR reads
+        kept for it are let go."""
         with self.cv:
             self._drop(stem)
             progress = self.running.get(stem)
-            if progress is None:
-                return
-            progress.cancel()
-            helper = self.lane_of.get(stem)
-            if helper is not None:
-                helper.kill()
-            self.cv.wait_for(lambda: stem not in self.running, timeout=120)
+            if progress is not None:
+                progress.cancel()
+                helper = self.lane_of.get(stem)
+                if helper is not None:
+                    helper.kill()
+                self.cv.wait_for(lambda: stem not in self.running, timeout=120)
+            home = self.home.pop(stem, None)
+            self.cleaned.discard(stem)
+        if home is not None:
+            home.forget(self.ws, stem)
+        else:
+            ocr_mod.forget(reads_of(self.ws, stem))
 
     def _drop(self, stem: str) -> None:
         """A document's waiting jobs, gone (the lock held)."""
@@ -301,23 +313,37 @@ class Worker:
             if not self.cv.wait_for(lambda: self.unfinished == 0, timeout):
                 raise TimeoutError("worker still busy")
 
-    def _next(self) -> Job | None:
+    def _next(self, helper: lanes_mod.Lane | None = None) -> Job | None:
+        """The next job for `helper`'s lane, of those waiting and not being cleaned already: the
+        first whose document was last in this lane, else the first in none, else the first
+        whose lane is busy now (one whose lane is free waits for it)."""
         if any(stem.startswith(".merge:") for stem in self.running):
             return None
+        busy = [h for h in self.lane_of.values() if h is not None]
+        choice: list[int | None] = [None, None, None]  # here, new, elsewhere and busy
         for i, job in enumerate(self.pending):
             if job.action == "merge":
-                return self.pending.pop(0) if i == 0 and not self.running else None
-            if job.stem not in self.running:
-                return self.pending.pop(i)
-        return None
+                if i == 0 and not self.running:
+                    return self.pending.pop(0)
+                break
+            if job.stem in self.running:
+                continue
+            home = self.home.get(job.stem)
+            rank = 0 if home is helper else 1 if home is None else 2 if any(h is home for h in busy) else None
+            if rank is not None and choice[rank] is None:
+                choice[rank] = i
+        i = next((i for i in choice if i is not None), None)
+        return None if i is None else self.pending.pop(i)
 
     def _loop(self, helper: lanes_mod.Lane | None) -> None:
         while True:
             with self.cv:
-                job = self.cv.wait_for(self._next)
+                job = self.cv.wait_for(lambda: self._next(helper))
                 progress = Progress()
                 self.running[job.stem] = progress
                 self.lane_of[job.stem] = helper
+                if job.action != "merge":
+                    self.home[job.stem] = helper
             started = time.monotonic()
             try:
                 self._run(job, helper, progress)
@@ -344,8 +370,10 @@ class Worker:
             if progress.cancelled:
                 self.batch.discard(job.stem)
         if job.action == "process" and pages and not progress.cancelled:
-            took = (time.monotonic() - started) / pages
-            self.per_page = took if self.per_page is None else 0.7 * self.per_page + 0.3 * took
+            if job.stem not in self.cleaned:  # cleaned again, its pages mostly read already: not a pace
+                took = (time.monotonic() - started) / pages
+                self.per_page = took if self.per_page is None else 0.7 * self.per_page + 0.3 * took
+            self.cleaned.add(job.stem)
         self.unfinished -= 1
 
     def busy_unlocked(self, stem: str) -> bool:

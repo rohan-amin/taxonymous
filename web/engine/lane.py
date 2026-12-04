@@ -1,7 +1,9 @@
 """A cleaning engine in the browser: one of the app's lanes (taxonymous.lanes), in a worker
 of its own. It's given a job with the files it reads (the profile, the document, the boxes
 drawn on it, and its outputs when it's checked again), cleans or checks it in a workspace
-of its own (memory), and gives back the document's outputs. The vault is the page's,
+of its own (memory), and gives back the document's outputs. It keeps each document's OCR
+reads for the next time the page gives it that document (ocr.remember: the page sends a
+document back to the lane that cleaned it), until it's removed (`forget`). The vault is the page's,
 lent under its lock (bridge.py), so labels are the same whichever engine names them.
 """
 
@@ -44,6 +46,13 @@ def run(job_json: str, files) -> dict:
         error = f"{type(e).__name__}: {str(e)[:300]}"
     outputs = {name: (p.read_bytes() if p.exists() else None) for name, p in ws.outputs(job["stem"]).items()}
     return {"outputs": outputs, "error": error}
+
+
+def forget(stem: str) -> None:
+    """A removed document's OCR reads, kept since its last cleaning here, let go."""
+    from taxonymous import ocr
+    from taxonymous.pipeline import reads_of
+    ocr.forget(reads_of(Workspace(ROOT), stem))
 
 
 # ---- how fast this computer cleans: timed once, on two pages made here (a made-up person,
@@ -92,8 +101,9 @@ def calibrate() -> str:
     happens once, and would count against whichever page came first)."""
     import time
 
+    from taxonymous import ocr
     from taxonymous.detect import ProfileMatcher
-    from taxonymous.pipeline import process
+    from taxonymous.pipeline import process, reads_of
     from taxonymous.profile import Profile, clean
     from taxonymous.vault import Vault
 
@@ -111,6 +121,7 @@ def calibrate() -> str:
     for name, kind in (("scan.pdf", None), ("text.pdf", "text"), ("scan.pdf", "picture")):
         started = time.monotonic()
         process(ws.inbox / name, ws, matcher, Vault(), ocr=True, release=False)
+        ocr.forget(reads_of(ws, Path(name).stem))  # each page timed as read for the first time
         if kind:
             took[kind] = round(time.monotonic() - started, 2)
     shutil.rmtree(root, ignore_errors=True)

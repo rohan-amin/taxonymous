@@ -546,9 +546,17 @@ function onHome(e) {
   const m = e.data;
   if (m.type === "response") { pending.get(m.id)?.(m); pending.delete(m.id); }
   else if (m.type === "file") { pending.get(m.id)?.(m.data); pending.delete(m.id); }
-  else if (m.type === "lane_job") { laneQueue.push(m); nextLane(); }
+  else if (m.type === "lane_job") { laneQueue.push({ ...m, stem: JSON.parse(m.payload).stem }); nextLane(); }
   else if (m.type === "lane_cancel") cancelLane(m.id);
+  else if (m.type === "lane_forget") {
+    homeOf.delete(m.stem);
+    for (const lane of lanes) lane.worker.postMessage({ type: "forget", stem: m.stem });
+  }
 }
+// the lane each document was cleaned in last: it keeps that document's OCR reads (ocr.remember),
+// so it goes back there and only what changed is read again; another lane takes it only while
+// that one is busy (or was stopped)
+const homeOf = new Map();
 function cancelLane(id) {
   const waiting = laneQueue.findIndex((j) => j.id === id);
   const lane = lanes.find((l) => l.busy && l.job === id);
@@ -560,8 +568,21 @@ function cancelLane(id) {
 }
 function nextLane() {
   for (const lane of lanes) {
-    if (lane.busy || !laneQueue.length) continue;
-    const job = laneQueue.shift();
+    if (lane.busy) continue;
+    // the first job whose document was last here, else the first new to every lane, else the
+    // first whose lane is busy (or was stopped); one whose lane is free waits for it
+    const rank = (j) => {
+      const was = homeOf.get(j.stem);
+      return was === lane ? 0 : !was || !lanes.includes(was) ? 1 : was.busy ? 2 : 3;
+    };
+    let i = -1;
+    for (const want of [0, 1, 2]) {
+      i = laneQueue.findIndex((j) => rank(j) === want);
+      if (i >= 0) break;
+    }
+    if (i < 0) continue;
+    const [job] = laneQueue.splice(i, 1);
+    homeOf.set(job.stem, lane);
     lane.busy = true;
     lane.job = job.id;
     lane.worker.postMessage({ type: "job", id: job.id, payload: job.payload, files: job.files },

@@ -25,6 +25,7 @@ self.syncCall = (kind, payload, blobs) => {
 // (by home.py's id for it); a job stopped (its document removed) comes back with nothing
 const jobs = new Map();
 self.cancelLaneJob = (id) => postMessage({ type: "lane_cancel", id });
+self.forgetLaneDoc = (stem) => postMessage({ type: "lane_forget", stem });
 self.laneJob = (id, payload, files) => new Promise((resolve, reject) => {
   jobs.set(id, { resolve, reject });
   const out = {};
@@ -103,6 +104,8 @@ onmessage = async (e) => {
       postMessage({ type: "calibrated", data: mod.calibrate() });
     } else if (m.type === "speed") {  // home: that, for the time left
       mod.set_speed(m.speed);
+    } else if (m.type === "forget") {  // lane: a removed document's kept OCR reads, let go
+      mod.forget(m.stem);
     } else if (m.type === "job") {  // lane: clean or check one document
       const r = mod.run(m.payload, m.files);
       const result = r.toJs(toObj);
