@@ -11,7 +11,7 @@ import { AddForm, WordLayer, around, popoverPlace, usePageWords } from "./ClickT
 import { FileControls } from "./FileControls";
 import { HOST } from "./host";
 import type { Pending, Picked } from "./ClickToAdd";
-import { DOT, checked, plain, removedList, timeLeft } from "./messages";
+import { DOT, checked, plain, readable, removedList, timeLeft } from "./messages";
 import type { Tone } from "./messages";
 import "./workspace.css";
 
@@ -40,12 +40,18 @@ const store = {
   },
 };
 
-const GROUPS: { tone: Tone[]; title: string }[] = [
+const GROUPS: { tone: Tone[]; title: string; accepted?: boolean }[] = [
   { tone: ["look", "stop"], title: "Needs review" },
   { tone: ["work"], title: "Working" },
   { tone: ["new"], title: "Not cleaned yet" },
   { tone: ["ok"], title: "Checked" },
+  // didn't pass, and you chose to save it as it is: ready to save, but never called checked
+  { tone: ["ok"], title: "Saving as it is", accepted: true },
 ];
+const inGroup = (g: (typeof GROUPS)[number], d: DocSummary, tone: Tone | undefined) =>
+  !!tone && g.tone.includes(tone) && !!g.accepted === !!d.accepted;
+// what can be saved: checked, or saved as it is
+const saveable = (d: DocSummary) => d.status === "passed" || !!d.accepted;
 
 // in the Mac app's window (tools/native_window.py): its toolbar has the buttons and drags
 // the window, so the page's top band holds nothing clickable. Kept for this tab, like the token.
@@ -286,14 +292,15 @@ function ProfileDrawer({ profile, found, onShow }: {
 }
 
 function DocView({ summary, hasProfile, zoom, setZoom, scaleNow, side, setSide, onChanged, pending, onPend, tray,
-                   allDone, onFinish, finishLabel, highlight, onClearHighlight, showName }: {
+                   allDone, onFinish, onOpenSave, finishLabel, highlight, onClearHighlight, showName }: {
   summary: DocSummary; hasProfile: boolean; zoom: Zoom; setZoom: (z: Zoom) => void;
   scaleNow: { current: number };
   side: "redacted" | "original"; setSide: (s: "redacted" | "original") => void;
-  onChanged: () => void;
+  onChanged: () => void | Promise<void>;
   // what's waiting to be removed (every document's), adding to it (a detail is checked first), and its bar
   pending: Pending[]; onPend: (p: Pending) => Promise<void>; tray: ReactNode;
   allDone: boolean; onFinish: () => void; finishLabel: string; // some checked: saving them is the next step
+  onOpenSave: () => void; // the safe copies summary, with its Save button
   highlight: Highlight | null; onClearHighlight: () => void; // a profile entry's boxes, outlined
   showName: boolean; // the file name, only while the documents list (which shows it) is hidden
 }) {
@@ -304,6 +311,9 @@ function DocView({ summary, hasProfile, zoom, setZoom, scaleNow, side, setSide, 
   const [picked, setPicked] = useState<Picked | null>(null);
   const [drag, setDrag] = useState<{ page: number; x0: number; y0: number; x1: number; y1: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [accepting, setAccepting] = useState(false);  // asking: save it as it is?
+  const keepRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (accepting) keepRef.current?.focus(); }, [accepting]);
   const id = summary.id;
 
   useEffect(() => {
@@ -486,8 +496,20 @@ function DocView({ summary, hasProfile, zoom, setZoom, scaleNow, side, setSide, 
             {!processed && hasProfile && summary.status === "new" &&
               <button type="button" className="wbtn" onClick={clean}>Clean this document</button>}
             {summary.status === "failed" && leaks.length > 0 &&
-              <button type="button" className="wbtn primary" onClick={() => { onClearHighlight(); setSide("redacted"); setLeaksOn(true); }}>
+              <button type="button" className={`wbtn${summary.accepted ? "" : " primary"}`}
+                      onClick={() => { onClearHighlight(); setSide("redacted"); setLeaksOn(true); }}>
                 Show me</button>}
+            {summary.acceptable && !summary.accepted &&
+              <button type="button" className="wbtn" onClick={() => setAccepting(true)}>Save as it is…</button>}
+            {summary.accepted &&
+              <button type="button" className="wbtn quiet" onClick={async () => {
+                try {
+                  await api.unaccept(id);
+                  await onChanged();
+                } catch (e) {
+                  setError((e as Error).message);
+                }
+              }}>Don't save as it is</button>}
             {allDone && <button type="button" className="wbtn primary" onClick={onFinish}>{finishLabel}</button>}
           </div>
         </div>
@@ -524,6 +546,30 @@ function DocView({ summary, hasProfile, zoom, setZoom, scaleNow, side, setSide, 
         {error && <div className="ws-banner stop" role="alert"><div><strong>That didn't work</strong><span>{error}</span></div>
           <button type="button" className="wbtn quiet" onClick={() => setError(null)} style={{ marginLeft: "auto" }}>OK</button></div>}
       </div>
+      {accepting && (
+        <div className="ws-scrim center" onClick={(e) => e.currentTarget === e.target && setAccepting(false)}>
+          <div className="ws-confirm" role="alertdialog" aria-label="Save as it is" data-testid="accept"
+               onKeyDown={(e) => { if (e.key === "Escape") setAccepting(false); }}>
+            <strong>Save “{summary.name}” as it is?</strong>
+            <p>The check could still read <b>{readable(summary.issues ?? [])}</b>. Choose Show me to look first.</p>
+            <p>Save it only if what's there is fine to share: it isn't yours, or you don't mind it showing. Nothing
+              else is changed, and the copy isn't cleaned again.</p>
+            <div className="ws-confirm-foot">
+              <button type="button" className="wbtn" ref={keepRef} onClick={() => setAccepting(false)}>Cancel</button>
+              <button type="button" className="wbtn primary" onClick={async () => {
+                setAccepting(false);
+                try {
+                  await api.accept(id);
+                  await onChanged();
+                  onOpenSave();
+                } catch (e) {
+                  setError((e as Error).message);
+                }
+              }}>Save as it is</button>
+            </div>
+          </div>
+        </div>
+      )}
       {marks.length > 0 && leaksOn && (() => {
         const spot = leaks[current] ?? leaks[0];
         const located = spot.rect[2] > spot.rect[0];
@@ -752,7 +798,7 @@ export function Workspace() {
   }, [working, refresh]);
 
   const tones = useMemo(() => new Map((docs ?? []).map((d) => [d.id, plain(d, hasProfile).tone])), [docs, hasProfile]);
-  const order = useMemo(() => GROUPS.flatMap((g) => (docs ?? []).filter((d) => g.tone.includes(tones.get(d.id)!))), [docs, tones]);
+  const order = useMemo(() => GROUPS.flatMap((g) => (docs ?? []).filter((d) => inGroup(g, d, tones.get(d.id)))), [docs, tones]);
   const current = docs?.find((d) => d.id === sel) ?? null;
   // Delete (or Backspace) on the selected document asks to remove it; Escape closes the menu or question
   useEffect(() => {
@@ -780,7 +826,8 @@ export function Workspace() {
     const i = order.findIndex((d) => d.id === current.id);
     return i > 0 ? order[i - 1] : null;
   }, [order, current]);
-  const ready = (docs ?? []).filter((d) => d.status === "passed");
+  const ready = (docs ?? []).filter(saveable);
+  const asIs = ready.filter((d) => d.accepted).length;  // of them, saved as they are
 
   const detailsOf = (ps: Pending[]) => ps.flatMap((p) => (p.type === "detail" ? [{ kind: p.kind, item: p.item }] : []));
   const boxesOf = (ps: Pending[]) => {
@@ -989,7 +1036,7 @@ export function Workspace() {
                 </div>
                 <div className="ws-drawer-scroll">
                   {GROUPS.map((g) => {
-                    const rows = shown.filter((d) => g.tone.includes(tones.get(d.id)!));
+                    const rows = shown.filter((d) => inGroup(g, d, tones.get(d.id)));
                     return rows.length > 0 && (
                       <div key={g.title}>
                         <span className="ws-group-title">{g.title} · {rows.length}</span>
@@ -1021,7 +1068,7 @@ export function Workspace() {
             <DocView key={current.id} summary={current} hasProfile={hasProfile} zoom={zoom} setZoom={setZoom}
                      scaleNow={scaleNow}
                      side={side} setSide={setSide}
-                     allDone={canSave} onFinish={finish} finishLabel={finishLabel}
+                     allDone={canSave} onFinish={finish} finishLabel={finishLabel} onOpenSave={() => setSafeOpen(true)}
                      highlight={highlight} onClearHighlight={() => setHighlight(null)} showName={!leftOpen}
                      onChanged={refresh}
                      pending={pending} onPend={pend}
@@ -1068,10 +1115,11 @@ export function Workspace() {
         <div className={`ws-scrim${NATIVE ? " native" : ""}`} onClick={(e) => e.currentTarget === e.target && setSafeOpen(false)}>
           <div className="ws-sheet" role="dialog" aria-label="Safe copies">
             <div className="ws-drawer-head" style={{ padding: "14px 10px 10px 16px", borderBottom: "1px solid var(--w-line)" }}>
-              <div><strong style={{ fontSize: 15 }}>{allDone ? `All ${total} documents checked` : "Safe copies"}</strong>
-                <div style={{ color: "var(--w-muted)", fontSize: 12 }}>{allDone
+              <div><strong style={{ fontSize: 15 }}>{allDone ? `All ${total} documents ${asIs ? "ready" : "checked"}` : "Safe copies"}</strong>
+                <div style={{ color: "var(--w-muted)", fontSize: 12 }}>{allDone && !asIs
                   ? "Every copy was read again from scratch: none of your details were found."
-                  : `${ready.length} of ${total} documents checked: none of your details found`}</div></div>
+                  : `${ready.length - asIs} of ${total} documents checked: none of your details found${asIs
+                    ? ` · ${asIs} saved as ${asIs === 1 ? "it is" : "they are"}` : ""}`}</div></div>
               <button type="button" className="wbtn quiet" onClick={() => setSafeOpen(false)}>Close</button>
             </div>
             <div className="ws-finish">
@@ -1112,17 +1160,27 @@ export function Workspace() {
               )}
             </div>
             <div className="ws-drawer-scroll" style={{ padding: "4px 10px 20px" }}>
-              <span className="ws-group-title">Checked · {ready.length}</span>
-              {ready.map((d) => (
+              <span className="ws-group-title">Checked · {ready.length - asIs}</span>
+              {ready.filter((d) => !d.accepted).map((d) => (
                 <button type="button" key={d.id} className="ws-file ws-ready" onClick={() => { setSel(d.id); setSafeOpen(false); }}>
                   <span className="ws-dot ok" aria-hidden="true" />
                   <span className="name">{d.name}<small>{removedList(d.redactions) ? `Removed ${removedList(d.redactions)}` : "Nothing of yours on it"}</small></span>
                   <span style={{ fontSize: 11, color: "var(--w-muted)" }}>{d.exported ? "Saved" : "Not saved yet"}</span>
                 </button>
               ))}
+              {asIs > 0 && <>
+                <span className="ws-group-title">Saving as it is · {asIs}</span>
+                {ready.filter((d) => d.accepted).map((d) => (
+                  <button type="button" key={d.id} className="ws-file ws-ready" onClick={() => { setSel(d.id); setSafeOpen(false); }}>
+                    <span className="ws-dot ok" aria-hidden="true" />
+                    <span className="name">{d.name}<small>The check could still read {readable(d.issues ?? [])}</small></span>
+                    <span style={{ fontSize: 11, color: "var(--w-muted)" }}>{d.exported ? "Saved" : "Not saved yet"}</span>
+                  </button>
+                ))}
+              </>}
               {(docs ?? []).length > ready.length && <>
                 <span className="ws-group-title">Not ready yet · {(docs ?? []).length - ready.length}</span>
-                {(docs ?? []).filter((d) => d.status !== "passed").map((d) => (
+                {(docs ?? []).filter((d) => !saveable(d)).map((d) => (
                   <button type="button" key={d.id} className="ws-file" onClick={() => { setSel(d.id); setSafeOpen(false); }}>
                     <span className={`ws-dot ${DOT[tones.get(d.id)!]}`} aria-hidden="true" /><span className="name">{d.name}</span>
                     <span style={{ fontSize: 11, color: "var(--w-muted)" }}>Open</span>

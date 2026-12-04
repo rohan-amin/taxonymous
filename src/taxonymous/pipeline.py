@@ -288,10 +288,11 @@ def reverify(ws: Workspace, stem: str, matcher: ProfileMatcher, vault: Vault, oc
     return report
 
 
-def export(ws: Workspace, stem: str) -> list[Path]:
-    """Copy a document's redacted PDF to ready-to-upload/, only if its last verification passed."""
+def export(ws: Workspace, stem: str, accepted: bool = False) -> list[Path]:
+    """Copy a document's redacted PDF to ready-to-upload/, only if its last verification passed
+    (`accepted`: or the reviewer chose to save it as it is; the API decides that)."""
     out = ws.outputs(stem)
-    if not out["report"].exists() or not json.loads(out["report"].read_text()).get("passed"):
+    if not out["report"].exists() or not (accepted or json.loads(out["report"].read_text()).get("passed")):
         return []
     for old in ws.stale(stem):  # a .txt (exports used to include it), or the file under its old name
         old.unlink(missing_ok=True)

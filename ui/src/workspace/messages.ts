@@ -48,8 +48,24 @@ const what = (kind: string) => WHAT[kind] ?? "one of your details";
 const onPage = (i: Issue) => (i.page ? ` on page ${i.page}` : "");
 
 const LEAKS = new Set(["text", "txt", "ocr", "raw"]);
+const and = (xs: string[]) => (xs.length > 1 ? `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}` : xs[0] ?? "");
 
-function failed(issues: Issue[]): Plain {
+// what the check could still read, by kind and page: "your address on page 3 and your name on pages 1 and 2"
+export function readable(issues: Issue[]): string {
+  const pages = new Map<string, Set<number>>();
+  for (const i of issues) {
+    if (!LEAKS.has(i.check)) continue;
+    const at = pages.get(i.kind) ?? new Set<number>();
+    if (i.page) at.add(i.page);
+    pages.set(i.kind, at);
+  }
+  return and([...pages].map(([kind, at]) => {
+    const ns = [...at].sort((a, b) => a - b);
+    return what(kind) + (ns.length ? ` on page${ns.length > 1 ? "s" : ""} ${and(ns.map(String))}` : "");
+  })) || "one of your details";
+}
+
+function failed(issues: Issue[], acceptable = false): Plain {
   const leak = issues.find((i) => LEAKS.has(i.check));
   if (leak) {
     const how = leak.check === "ocr"
@@ -58,7 +74,7 @@ function failed(issues: Issue[]): Plain {
         ? "It's in the text behind the page, which an AI reads even where you can't see it."
         : "It's still in the document's text.";
     return { tone: "look", title: `${cap(what(leak.kind))} may still be readable${onPage(leak)}`,
-             body: `${how} Choose Show me to see where.` };
+             body: `${how} Choose Show me to see where.${acceptable ? " If it's fine to share, you can save it as it is." : ""}` };
   }
   const barcode = issues.find((i) => i.kind === "barcode");
   if (barcode) {
@@ -99,7 +115,12 @@ export function plain(d: DocSummary, hasProfile: boolean): Plain {
                body: left ? `${left.charAt(0).toUpperCase()}${left.slice(1)}.` : "This takes a few seconds a page." };
     }
     case "failed":
-      return failed(d.issues ?? []);
+      // you looked at what the check could still read and chose to save it as it is: said plainly,
+      // never "checked"
+      return d.accepted
+        ? { tone: "ok", title: removed ? `Cleaned: ${removed} detail${removed === 1 ? "" : "s"} removed` : "Cleaned",
+            body: `Saving as it is: you chose to keep it, though the check could still read ${readable(d.issues ?? [])}` }
+        : failed(d.issues ?? [], !!d.acceptable);
     case "error":
       return broken(d.error ?? "");
     default:

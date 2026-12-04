@@ -31,6 +31,10 @@ export interface DocSummary {
   status: Status;
   version: number;
   exported: boolean;
+  // didn't pass, and you chose to save it as it is (this copy); `acceptable`: you could (only
+  // something still readable, never hidden data left in the file)
+  accepted?: boolean;
+  acceptable?: boolean;
   redactions: Record<string, number>;
   issues: Issue[];
   error: string | null;
@@ -294,6 +298,8 @@ export const api = {
     call("DELETE", `${doc(id)}/kept?placeholder=${encodeURIComponent(placeholder)}`),
   verify: (id: string) => call("POST", `${doc(id)}/verify`),
   reveal: () => call("POST", "/api/reveal"),
+  accept: (id: string) => call<{ accepted: boolean }>("POST", `${doc(id)}/accept`),
+  unaccept: (id: string) => call<{ accepted: boolean }>("DELETE", `${doc(id)}/accept`),
   export: (id: string) => call<{ released: string[]; paths: string[] }>("POST", `${doc(id)}/export`),
   merge: (folder: string, maxMb: number | null) =>
     call("POST", `/api/merge?folder=${encodeURIComponent(folder)}`, { max_mb: maxMb }),

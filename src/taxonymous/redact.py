@@ -84,6 +84,10 @@ class Overrides:
     # spots the check objected to that the reviewer looked at and found none of their details
     # in (a misread): verification reads the page with them painted out, nothing else
     fine: list[tuple[int, tuple[float, float, float, float]]] = field(default_factory=list)  # (page, rect)
+    # the safe copy (its version: the file's mtime_ns) the reviewer chose to save as it is,
+    # though the check could still read something on it; cleaning it again makes a new copy,
+    # which needs its own say-so
+    accepted: int | None = None
 
     @classmethod
     def load(cls, path: Path) -> "Overrides":
@@ -92,7 +96,7 @@ class Overrides:
         d = json.loads(Path(path).read_text())
         return cls(set(d.get("keep", [])), [(a["page"], tuple(a["rect"])) for a in d.get("add", [])],
                    [(a["page"], tuple(a["rect"]), a["placeholder"]) for a in d.get("show", [])],
-                   [(a["page"], tuple(a["rect"])) for a in d.get("fine", [])])
+                   [(a["page"], tuple(a["rect"])) for a in d.get("fine", [])], d.get("accepted"))
 
     def save(self, path: Path) -> None:
         Path(path).parent.mkdir(parents=True, exist_ok=True)
@@ -100,6 +104,8 @@ class Overrides:
         show = [{"page": n, "rect": list(r), "placeholder": ph} for n, r, ph in self.show]
         fine = [{"page": n, "rect": list(r)} for n, r in self.fine]
         data = {"keep": sorted(self.keep), "add": add, "show": show, "fine": fine}
+        if self.accepted is not None:
+            data["accepted"] = self.accepted
         write_json(Path(path), data)
 
     def shown(self, page: int) -> list[pymupdf.Rect]:

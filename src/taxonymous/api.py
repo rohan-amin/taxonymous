@@ -54,7 +54,14 @@ the same browser can't drive it). It makes no outbound connections.
                                                 in the clear (the rect of a box in `regions`)
   DELETE /api/documents/{id}/shown/{i}          redact a shown box again (its index in `shown`)
   POST   /api/documents/{id}/verify             verify the current output again (queued)
-  POST   /api/documents/{id}/export             copy to ready-to-upload/, only if it passed
+  POST   /api/documents/{id}/accept             save it as it is: the check could still read
+                                                something, and the reviewer looked and says it's
+                                                fine (only a "may still be readable" failure, never
+                                                hidden data left in the file); its copy can then be
+                                                exported until it's cleaned or checked again
+  DELETE /api/documents/{id}/accept             take that back
+  POST   /api/documents/{id}/export             copy to ready-to-upload/, only if it passed (or
+                                                was accepted)
   POST   /api/reveal                            show the safe copies folder (ready-to-upload/) in Finder
   POST   /api/merge?folder=<F>                  {"max_mb": n | null} merge the folder's passed documents
                                                 into one PDF in ready-to-upload/ (or parts under n MB),
@@ -407,6 +414,32 @@ def _read_json(path: Path, default):
     return json.loads(path.read_text()) if path.exists() else default
 
 
+# what the check found that a reviewer can look at and judge: something of theirs still readable
+# in the page, its text or the file. Not hidden data left in the file (metadata, form fields...),
+# a barcode that still scans (a state return's holds the whole return), or a file that couldn't
+# be cleaned: those can't be saved as they are.
+ACCEPTABLE = {"text", "txt", "ocr", "raw"}
+
+
+def _version(ws: Workspace, stem: str) -> int:
+    pdf = ws.outputs(stem)["pdf"]
+    return pdf.stat().st_mtime_ns if pdf.exists() else 0
+
+
+def _acceptable(report: dict | None) -> bool:
+    return bool(report and not report["passed"] and report["issues"]
+                and all(i["check"] in ACCEPTABLE for i in report["issues"]))
+
+
+def _accepted(ws: Workspace, stem: str, state: str, report: dict | None) -> bool:
+    """The reviewer chose to save this safe copy as it is (this one: a cleaned-again copy
+    needs its own say-so), and it still failed only in ways they can judge."""
+    if state != "failed" or not _acceptable(report):
+        return False
+    accepted = Overrides.load(ws.overrides_path(stem)).accepted
+    return accepted is not None and accepted == _version(ws, stem)
+
+
 def _status(ws: Workspace, worker: Worker, stem: str) -> str:
     state = worker.state(stem)
     if state:
@@ -497,13 +530,16 @@ def _summary(ws: Workspace, worker: Worker, src: Path) -> dict:
     stem = ws.stem(src)
     regions = _read_json(ws.outputs(stem)["regions"], [])
     report = _read_json(ws.outputs(stem)["report"], None)
-    pdf = ws.outputs(stem)["pdf"]
+    state = _status(ws, worker, stem)
     return {
         "id": stem,
         "name": src.name,
         "folder": src.parent.relative_to(ws.inbox).as_posix().removeprefix("."),  # "" for inbox/ itself
-        "status": _status(ws, worker, stem),
-        "version": pdf.stat().st_mtime_ns if pdf.exists() else 0,  # changes whenever the output does
+        "status": state,
+        "version": _version(ws, stem),  # changes whenever the output does
+        # a failed one the reviewer chose to save as it is, and whether they could
+        "accepted": _accepted(ws, stem, state, report),
+        "acceptable": state == "failed" and _acceptable(report),
         "exported": all(p.exists() for p in ws.released(stem)),
         "redactions": dict(Counter(r["kind"] for r in {r["placeholder"]: r for r in regions}.values())),
         "issues": report["issues"] if report else [],
@@ -925,13 +961,40 @@ def create_app(ws: Workspace, token: str, ocr: bool = True, ui_dir: Path | None 
         worker.submit(Job(stem, "verify"))
         return {"queued": [stem]}
 
+    @app.post("/api/documents/{stem:path}/accept")
+    def accept(stem: str):
+        """Save it as it is: the reviewer looked at what the check could still read and says
+        it's fine to share. Only this copy: cleaning or checking it again asks again."""
+        _source(ws, stem)
+        state = _status(ws, worker, stem)
+        if state != "failed":
+            raise HTTPException(409, f"only one that didn't pass can be saved as it is; this one is {state}")
+        if not _acceptable(_read_json(ws.outputs(stem)["report"], None)):
+            raise HTTPException(409, "hidden data the check found in the file can't be saved as it is")
+        o = overrides(stem)
+        o.accepted = _version(ws, stem)
+        o.save(ws.overrides_path(stem))
+        return {"accepted": True}
+
+    @app.delete("/api/documents/{stem:path}/accept")
+    def unaccept(stem: str):
+        _source(ws, stem)
+        o = overrides(stem)
+        o.accepted = None
+        o.save(ws.overrides_path(stem))
+        for p in ws.released(stem):  # its saved copy was saved as it is: not any more
+            p.unlink(missing_ok=True)
+        return {"accepted": False}
+
     @app.post("/api/documents/{stem:path}/export")
     def export_one(stem: str):
         _source(ws, stem)
         state = _status(ws, worker, stem)
-        if state != "passed":
+        report = _read_json(ws.outputs(stem)["report"], None)
+        accepted = _accepted(ws, stem, state, report)
+        if state != "passed" and not accepted:
             raise HTTPException(409, f"cannot export: document is {state}")
-        released = export(ws, stem)
+        released = export(ws, stem, accepted=accepted)
         if not released:
             raise HTTPException(409, "cannot export: verification has not passed")
         # "paths": where each is in ready-to-upload/ (the browser app writes them where you choose)

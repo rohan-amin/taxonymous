@@ -1,6 +1,7 @@
 """M5 acceptance: the local API, with every outbound connection blocked."""
 
 import json
+import os
 import re
 import shutil
 import socket
@@ -752,3 +753,57 @@ def test_a_spot_can_be_cleared_and_checked_again(corpus, network_attempts, tmp_p
     detail = client.get(W2).json()
     assert detail["fine"] == [] and detail["report"]["cleared"] == []
     assert client.delete(f"{W2}/fine/0").status_code == 404
+
+
+def test_a_document_that_did_not_pass_can_be_saved_as_it_is(corpus, network_attempts, tmp_path):
+    """Save as it is: the reviewer looked at what the check could still read and says it's
+    fine. Only that copy (cleaning it again asks again), only a "may still be readable"
+    failure (never hidden data left in the file), and it can be taken back."""
+    src, _, profile = corpus
+    ws = Workspace(tmp_path)
+    ws.init()
+    ws.profile_path.write_text(json.dumps(profile))
+    shutil.copy(src / "w2.pdf", ws.inbox / "w2.pdf")
+    app = create_app(ws, TOKEN, ocr=False)
+    client = TestClient(app, base_url="http://127.0.0.1", headers={TOKEN_HEADER: TOKEN})
+    client.post("/api/run")
+    app.state.worker.wait()
+    assert client.get(W2).json()["status"] == "passed"
+    assert client.post(f"{W2}/accept").status_code == 409  # nothing to accept
+
+    report_path = ws.outputs("w2")["report"]
+    report = json.loads(report_path.read_text())
+
+    def fail_with(*issues):
+        report_path.write_text(json.dumps({**report, "passed": False, "issues": [
+            {"check": c, "kind": k, "page": 1, "detail": "", "rects": []} for c, k in issues]}))
+
+    fail_with(("ocr", "ADDR"), ("text", "NAME"))
+    d = client.get(W2).json()
+    assert (d["status"], d["acceptable"], d["accepted"]) == ("failed", True, False)
+    assert client.post(f"{W2}/export").status_code == 409
+    assert client.post(f"{W2}/accept").json() == {"accepted": True}
+    d = client.get(W2).json()
+    assert (d["status"], d["accepted"]) == ("failed", True)
+    assert Overrides.load(ws.overrides_path("w2")).accepted == d["version"]
+    assert client.post(f"{W2}/export").json()["released"] == ["w2.redacted.pdf"]
+    assert client.get(W2).json()["exported"] is True
+
+    # a new copy (cleaned again) needs its own say-so
+    pdf = ws.outputs("w2")["pdf"]
+    os.utime(pdf, ns=(pdf.stat().st_atime_ns, pdf.stat().st_mtime_ns + 1_000_000))
+    assert client.get(W2).json()["accepted"] is False
+    assert client.post(f"{W2}/export").status_code == 409
+    assert client.post(f"{W2}/accept").status_code == 200
+
+    # taken back: not saved any more, and not saveable
+    assert client.delete(f"{W2}/accept").json() == {"accepted": False}
+    d = client.get(W2).json()
+    assert (d["accepted"], d["exported"]) == (False, False)
+    assert client.post(f"{W2}/export").status_code == 409
+
+    # hidden data left in the file, or a barcode that still scans, can't be saved as it is
+    for issues in ([("structure", "metadata")], [("ocr", "SSN"), ("structure", "barcode")]):
+        fail_with(*issues)
+        assert client.get(W2).json()["acceptable"] is False
+        assert client.post(f"{W2}/accept").status_code == 409
