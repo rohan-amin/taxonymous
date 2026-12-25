@@ -19,10 +19,10 @@ from taxonymous.pipeline import Workspace
 ROOT = Path("/lane")
 
 
-def run(job_json: str, files, profile: bool = False) -> dict:
+def run(job_json: str, files, profile: str = "") -> dict:
     """`files`: {path in the workspace: bytes}. Returns {"outputs": {name: bytes | None},
     "error": str | None}, progress going to the page as it goes. `profile`: where the time
-    went, printed to the browser's console (`_profiled`)."""
+    went, printed to the browser's console: "steps", or "calls" (`_profiled`)."""
     from js import Object, postMessage
     from pyodide.ffi import to_js
 
@@ -44,7 +44,7 @@ def run(job_json: str, files, profile: bool = False) -> dict:
     try:
         args = (ws, job["action"], job["stem"], job["forget"], True, lanes._Reporting(send))
         if profile:
-            _profiled(lanes.run_job, *args)
+            _profiled(profile, lanes.run_job, *args)
         else:
             lanes.run_job(*args)
     except Exception as e:  # reported on the document, as the app's own worker does
@@ -53,10 +53,15 @@ def run(job_json: str, files, profile: bool = False) -> dict:
     return {"outputs": outputs, "error": error}
 
 
-def _profiled(func, *args) -> None:
+def _profiled(how: str, func, *args) -> None:
     """With ?profile on the app's address: where a job's time went in this engine, printed to
-    the browser's console. Function names, call counts and seconds only: nothing of the
-    document, so it can be copied out and shared."""
+    the browser's console: by step (steps.py), or with ?profile=calls by function (slower:
+    every call is counted). Names, counts and seconds only: nothing of the document, so it
+    can be copied out and shared."""
+    if how != "calls":
+        import steps
+        steps.timed(lambda table: print("[profile] engine, by step\n" + table), func, *args)
+        return
     import cProfile
     import io
     import pstats

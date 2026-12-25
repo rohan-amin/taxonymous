@@ -38,7 +38,9 @@ def _flock(lock_file, op: int) -> None:
 sys.modules["fcntl"] = types.SimpleNamespace(flock=_flock, LOCK_EX=2, LOCK_UN=8)
 
 
-# ---- barcodes: zxingcpp as the engine calls it, read by zxing-wasm (the same ZXing C++)
+# ---- barcodes: zxingcpp as the engine calls it, read by zxing-wasm (the same ZXing C++), in
+# workers of the page's: a read is asked for (a ticket, at once) and collected when it's
+# needed, so the engine works on while a page is looked over (barcode.Later)
 
 BARCODES = ["PDF417", "QRCode", "MicroQRCode", "rMQRCode", "DataMatrix", "Aztec", "MaxiCode", "Code128",
             "Code39", "Code93", "ITF"]  # barcode.py's formats, as zxing-wasm names them
@@ -50,17 +52,30 @@ class _Barcodes(types.ModuleType):
 
     @staticmethod
     def read_barcodes(img, formats=None):
-        # its grey pixels as they are: making a picture file of them, for the page to read
-        # back, was half of the time a page's barcode check took
-        found = call("barcodes", {"formats": BARCODES, "width": img.width, "height": img.height},
-                     [img.convert("L").tobytes()])
-        point = lambda p: types.SimpleNamespace(x=p["x"], y=p["y"])  # noqa: E731
-        return [types.SimpleNamespace(position=types.SimpleNamespace(
-            top_left=point(p["topLeft"]), top_right=point(p["topRight"]),
-            bottom_left=point(p["bottomLeft"]), bottom_right=point(p["bottomRight"]))) for p in found]
+        return _barcodes_read(_barcodes_asked(img.convert("L")))
+
+
+def _barcodes_asked(img) -> int:
+    """A ticket for the read of a grey picture. Its pixels go as they are: no picture file
+    is made of them for the page to read back."""
+    return call("barcodes_submit", {"formats": BARCODES, "width": img.width, "height": img.height},
+                [img.tobytes()])["id"]
+
+
+def _barcodes_read(ticket: int) -> list:
+    point = lambda p: types.SimpleNamespace(x=p["x"], y=p["y"])  # noqa: E731
+    return [types.SimpleNamespace(position=types.SimpleNamespace(
+        top_left=point(p["topLeft"]), top_right=point(p["topRight"]),
+        bottom_left=point(p["bottomLeft"]), bottom_right=point(p["bottomRight"])))
+        for p in call("barcodes_collect", {"id": ticket})]
 
 
 sys.modules["zxingcpp"] = _Barcodes("zxingcpp")
+
+from taxonymous import barcode  # noqa: E402
+
+barcode._begin, barcode._finish = _barcodes_asked, _barcodes_read
+barcode._abandon = lambda ticket: call("barcodes_drop", {"id": ticket})
 
 
 # ---- OCR: every (picture, psm) read on the page; psm "vision" is the second engine's read

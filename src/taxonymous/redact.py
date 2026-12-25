@@ -179,6 +179,8 @@ class _Ocr:
     # the letters around it ("AB987654321" -> "A8987654321"), and verification reads these
     raw: list[PageText] = field(default_factory=list)
     found: list[tuple[PageText, Finding]] = field(default_factory=list)
+    # the page's barcodes, looked for since it was rendered (barcode.Later), for rebuilding it
+    codes: Callable | None = None
 
     def texts(self) -> list[PageText]:
         return [pt for pt, _ in self.reads] + self.raw
@@ -274,7 +276,14 @@ def _read_pages(doc: pymupdf.Document, numbers: list[int], matcher: ProfileMatch
     image is let go once it's read: a long scan never sits in memory whole."""
     out = []
     only = only or {}
-    for p in _reading((_render(doc[n], only.get(n)) for n in numbers), matcher, progress):
+    def rendered() -> Iterator[_Ocr]:
+        for n in numbers:
+            p = _render(doc[n], only.get(n))
+            if n not in only:  # a page to rebuild: its barcodes are looked for while it's read
+                p.codes = barcode.Later(p.img.convert("L"))
+            yield p
+
+    for p in _reading(rendered(), matcher, progress):
         p.img = None  # rendered again if the page is rebuilt
         out.append(p)
     return out
@@ -469,7 +478,8 @@ def _rebuild(doc: pymupdf.Document, p: _Ocr, regions, at: int | None, result: Re
     img = p.img.copy() if p.img is not None else _image(doc[at], p.dpi)
     draw = ImageDraw.Draw(img)
     labels: list[tuple[pymupdf.Rect, str]] = []
-    for r in _barcodes(p.number, barcode.find(img, p.scale), stem, vault, result, labels):
+    codes = barcode.placed(p.codes(), p.scale) if p.codes else barcode.find(img, p.scale)
+    for r in _barcodes(p.number, codes, stem, vault, result, labels):
         draw.rectangle([r.x0 / p.scale, r.y0 / p.scale, r.x1 / p.scale, r.y1 / p.scale], fill=(0, 0, 0))
     more = regions
     for _ in range(3 if check else 1):
@@ -605,6 +615,7 @@ def redact_file(src: Path, out_dir: Path, matcher: ProfileMatcher, vault: Vault,
         scan_text: dict[int, tuple[PageText, list[Finding]]] = {}  # text_too pages
         scan_numbers, mixed_numbers = [], []
         pictures: dict[int, list[pymupdf.Rect]] = {}
+        codes: dict[int, Callable] = {}  # each text page's barcodes, looked for from here on
         progress.start("reading", doc.page_count)  # a page counts once its text (and OCR, if any) is read
         for page in doc:
             if page.number in as_images or not _visible_text(page):
@@ -615,6 +626,7 @@ def redact_file(src: Path, out_dir: Path, matcher: ProfileMatcher, vault: Vault,
                 continue
             pt = extract(page)
             text_pages[page.number] = (pt, detect(pt, matcher))
+            codes[page.number] = barcode.on_page_later(page)
             if _image_rects(page):
                 mixed_numbers.append(page.number)
                 pictures[page.number] = _image_rects(page)
@@ -648,7 +660,7 @@ def redact_file(src: Path, out_dir: Path, matcher: ProfileMatcher, vault: Vault,
                 _repeat_ocr(ocr_page, values)
                 drop_kept(ocr_page)
             _redact_text_page(page, pt, found, vault, result, ocr_page, stem, manual.get(page.number, []),
-                              overrides.shown(page.number))
+                              overrides.shown(page.number), codes.pop(page.number)())
             progress.step()
         for p in scans:
             _repeat_ocr(p, values)
@@ -731,7 +743,7 @@ def _barcodes(number: int, rects: list[pymupdf.Rect], stem: str, vault: Vault, r
 
 def _redact_text_page(page: pymupdf.Page, pt: PageText, found: list[Finding], vault: Vault,
                       result: Result, images: _Ocr | None, stem: str, manual: list[pymupdf.Rect],
-                      shown: list[pymupdf.Rect]) -> None:
+                      shown: list[pymupdf.Rect], barcodes: list[pymupdf.Rect]) -> None:
     labels: list[tuple[pymupdf.Rect, str]] = []
     # what goes black (and the image pixels under it), and where text is removed: a strip
     # through the middle of each identifier's line. MuPDF removes every character whose box
@@ -774,7 +786,7 @@ def _redact_text_page(page: pymupdf.Page, pt: PageText, found: list[Finding], va
         strips.append(rect)  # a reviewer's box takes everything it touches
         result.region(page.number, rect, ph, "REDACTED", "manual")
         _add_label(labels, rect, ph)
-    codes = _barcodes(page.number, barcode.on_page(page), stem, vault, result, labels)
+    codes = _barcodes(page.number, barcodes, stem, vault, result, labels)
     if not boxes and not codes:
         return  # nothing to remove, nothing rewritten
     before = glyphs(page)

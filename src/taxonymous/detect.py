@@ -10,6 +10,8 @@ wherever else it appears ("repeat"), however it is spaced there.
 
 import re
 from dataclasses import dataclass
+from re import _constants as _sre
+from re import _parser as _sre_parser
 
 from .pagetext import PageText
 from .profile import Address, Profile, email_key, phone_key
@@ -136,10 +138,92 @@ SHORT = 7  # digits: a shorter number on its own also turns up by chance in a fi
 YEAR_RE = re.compile(r"(?:19|20)\d\d")
 
 
+_ASCII_DIGITS = frozenset(map(ord, "0123456789"))
+DIGIT_RUN_RE = re.compile(r"[0-9]+")
+# classes that never match a digit: \s, \D, \W
+_DIGITLESS_CLASSES = {_sre.CATEGORY_SPACE, _sre.CATEGORY_NOT_DIGIT, _sre.CATEGORY_NOT_WORD}
+_ZERO_WIDTH = {_sre.AT, _sre.ASSERT, _sre.ASSERT_NOT}
+_REPEATS = {_sre.MAX_REPEAT, _sre.MIN_REPEAT, getattr(_sre, "POSSESSIVE_REPEAT", _sre.MAX_REPEAT)}
+
+
+def _digitless(items) -> bool:
+    """Whether nothing in a parsed pattern (or part of one) can match one of the digits 0-9.
+    Anything not known for sure counts as able to."""
+    for op, av in items:
+        if op is _sre.LITERAL:
+            if av in _ASCII_DIGITS:
+                return False
+        elif op in _ZERO_WIDTH:
+            continue  # matches no character at all
+        elif op is _sre.IN:
+            for kind, value in av:
+                if kind is _sre.LITERAL:
+                    ok = value not in _ASCII_DIGITS
+                elif kind is _sre.RANGE:
+                    ok = value[1] < ord("0") or value[0] > ord("9")
+                else:  # a negated class and any other category could
+                    ok = kind is _sre.CATEGORY and value in _DIGITLESS_CLASSES
+                if not ok:
+                    return False
+        elif op in _REPEATS:
+            if not _digitless(av[2]):
+                return False
+        elif op is _sre.SUBPATTERN:
+            if not _digitless(av[3]):
+                return False
+        elif op is _sre.BRANCH:
+            if not all(_digitless(branch) for branch in av[1]):
+                return False
+        else:  # any character, not-a-literal, a group repeated, anything newer
+            return False
+    return True
+
+
+def required_digits(rx: re.Pattern) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """Digits a text must have for the pattern to match anywhere in it, read off the pattern:
+    runs it must have as they are ("8305" for a masked account's last four), and longer runs
+    it must have once everything but its digits is taken out ("987654323" for an SSN printed
+    with or without dashes and spaces). A match always has them; having them isn't a match.
+
+    The pattern's top level is followed in order. A digit it requires there joins the run.
+    A part that can't match a digit (a separator, a space, a letter) ends the run as it is
+    but not the run among digits alone; a part that could match a digit, or that may be
+    skipped or chosen between, ends both: nothing is assumed of it."""
+    exact: list[str] = []
+    among: list[str] = []
+    run = ["", ""]  # the run as it is, the run among the digits alone
+
+    def end(which: int) -> None:
+        if len(run[which]) >= (3, 4)[which]:
+            (exact, among)[which].append(run[which])
+        run[which] = ""
+
+    def follow(items) -> None:
+        for op, av in items:
+            if op is _sre.LITERAL and av in _ASCII_DIGITS:
+                run[0] += chr(av)
+                run[1] += chr(av)
+            elif op in _ZERO_WIDTH:
+                continue
+            elif op is _sre.SUBPATTERN and not av[1] and not av[2]:
+                follow(av[3])  # a group as it is (no flags of its own): its parts, in line
+            elif _digitless([(op, av)]):
+                end(0)
+            else:
+                end(0)
+                end(1)
+
+    follow(_sre_parser.parse(rx.pattern, rx.flags))
+    end(0)
+    end(1)
+    return tuple(dict.fromkeys(exact)), tuple(r for r in dict.fromkeys(among) if r not in exact)
+
+
 class ProfileMatcher:
     def __init__(self, profile: Profile):
         # (pattern, kind, key, whether to look for it in a file's raw content too)
         self.rules: list[tuple[re.Pattern, str, str, bool]] = []
+        self._needs: dict[re.Pattern, tuple[tuple[str, ...], tuple[str, ...]]] = {}  # `required_digits`
         self.by_digits: dict[str, tuple[str, str]] = {}
         self.by_last4: dict[str, tuple[str, str]] = {}
         self.by_name: dict[str, tuple[str, str]] = {}
@@ -312,13 +396,30 @@ class ProfileMatcher:
         """The keys `keys` stand for: a person's, with the key of their surname on its own."""
         return {k for key in keys for k in (key, self.surname_of.get(key)) if k}
 
-    def find(self, pt: PageText, raw: bool = False) -> list[Finding]:
+    def find(self, pt: PageText, raw: bool = False, every_rule: bool = False) -> list[Finding]:
         """`raw`: the text is a file's raw content, where a short number on its own is
-        likely an object number or a coordinate; only its forms with context count there."""
+        likely an object number or a coordinate; only its forms with context count there.
+        A pattern is only run over a text that has the digits it requires (most of a
+        profile's patterns are for numbers, and most texts have none of them: a page's
+        check ran every pattern over every page). `every_rule`: run them all regardless
+        (the tests compare the two)."""
         out = []
+        text = pt.text
+        digits_alone: str | None = None
         for rx, kind, key, in_raw in self.rules:
             if raw and not in_raw:
                 continue
+            if not every_rule:
+                if rx not in self._needs:
+                    self._needs[rx] = required_digits(rx)
+                exact, among = self._needs[rx]
+                if any(run not in text for run in exact):
+                    continue
+                if among:
+                    if digits_alone is None:
+                        digits_alone = "".join(DIGIT_RUN_RE.findall(text))
+                    if any(run not in digits_alone for run in among):
+                        continue
             for m in rx.finditer(pt.text):
                 start, end = m.span("v") if "v" in rx.groupindex else m.span()  # "ending in <v>"
                 out.append(Finding(pt.number, start, end, kind, key, "profile", pt.text[start:end]))

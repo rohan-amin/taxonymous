@@ -178,8 +178,10 @@ def moved(before: set[tuple[str, int, int]], after: set[tuple[str, int, int]]) -
     page's drawing code, and gets the place of text wrong when the page flips its
     coordinates but the text doesn't: the text it keeps lands elsewhere, and what it should
     have removed stays (it looked for it in the wrong place)."""
-    near = {(c, x + dx, y + dy) for c, x, y in before for dx in (-1, 0, 1) for dy in (-1, 0, 1)}
-    return not after <= near
+    # a character counts as where it was within a point either way; most are exactly there,
+    # so only the ones that aren't are looked at
+    around = [(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)]
+    return any(not any((c, x + dx, y + dy) in before for dx, dy in around) for c, x, y in after - before)
 
 
 def outside(page: pymupdf.Page) -> list[pymupdf.Rect]:

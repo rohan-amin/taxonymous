@@ -251,3 +251,59 @@ def test_the_tilt_of_a_page_is_found(angle):
         draw.rectangle([150, y, 1500 - (y * 7) % 400, y + 18], fill=0)  # lines of "text"
     tilted = img.rotate(-angle, resample=Image.Resampling.BICUBIC, fillcolor=255)
     assert abs(ocr.skew(tilted) - angle) <= 0.2
+
+
+# ---------------------------------------------------------------- barcodes, looked for meanwhile
+
+def code_page(doc: pymupdf.Document, text: str | None) -> pymupdf.Page:
+    """A text page, with a QR code on it when `text` is given."""
+    import zxingcpp
+    page = text_page(doc)
+    if text:
+        buf = io.BytesIO()
+        code = zxingcpp.create_barcode(text, zxingcpp.QRCode).to_image(scale=6)
+        Image.fromarray(np.asarray(code)).save(buf, "PNG")
+        page.insert_image(pymupdf.Rect(300, 300, 420, 420), stream=buf.getvalue())
+    return page
+
+
+def test_barcodes_are_looked_for_while_other_work_goes_on(monkeypatch):
+    """A search is started when a page is first seen and waited for only when its answer
+    is needed; no more than a few pages' pixels are held at a time."""
+    from taxonymous import barcode
+    started, finished = [], []
+    begin, finish = barcode._begin, barcode._finish
+    monkeypatch.setattr(barcode, "_begin", lambda img: started.append(1) or begin(img))
+    monkeypatch.setattr(barcode, "_finish", lambda handle: finished.append(1) or finish(handle))
+    doc = pymupdf.open()
+    for n in range(12):
+        code_page(doc, "987-65-4323" if n == 2 else None)
+    pages = list(doc)
+    later = [barcode.on_page_later(page) for page in pages]
+    assert len(started) == 12 and len(finished) == 12 - barcode.AHEAD  # the oldest, to make room
+    found = [codes() for codes in later]
+    assert len(finished) == 12
+    assert [len(f) for f in found] == [0, 0, 1] + [0] * 9
+    assert found[2][0].intersects(pymupdf.Rect(300, 300, 420, 420))
+    assert found[2] == barcode.on_page(pages[2])  # the same as asking and waiting
+    assert not barcode._waiting()
+
+
+def test_a_barcode_search_that_was_never_asked_for_is_let_go():
+    from taxonymous import barcode
+    doc = pymupdf.open()
+    barcode.on_page_later(text_page(doc))
+    assert len(barcode._waiting()) == 1
+    barcode.drop()
+    assert not barcode._waiting()
+
+
+def test_a_barcode_left_in_the_safe_copy_fails_the_check(tmp_path, matcher):
+    doc = pymupdf.open()
+    for n in range(3):
+        code_page(doc, "whatever it holds" if n == 1 else None)
+    doc.save(tmp_path / "codes.pdf")
+    report = verify(tmp_path / "codes.pdf", matcher, [])
+    assert [(i.kind, i.page) for i in report.issues if i.kind == "barcode"] == [("barcode", 2)]
+    report = verify(tmp_path / "codes.pdf", matcher, [], ocr=False)  # found without OCR too
+    assert [(i.kind, i.page) for i in report.issues if i.kind == "barcode"] == [("barcode", 2)]

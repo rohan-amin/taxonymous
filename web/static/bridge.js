@@ -8,6 +8,8 @@
 // ticket for each), goes on rendering the next pages, and comes back for each read in turn
 // (ocr_collect, answered when that read is done). The reads run on a pool of Tesseract
 // workers and on the second engine (Paddle), shared by every engine, a read at a time each.
+// A page's barcodes are looked for the same way (barcodes_submit, barcodes_collect), in workers of
+// their own (barcode-worker.js): a tenth of a second a page, off this thread.
 "use strict";
 
 const BRIDGE = (() => {
@@ -34,7 +36,6 @@ const BRIDGE = (() => {
     c.n++;
     c.seconds += (performance.now() - since) / 1000;
   };
-  let zxing = null;
   let paddle = null;  // the second engine (paddle-worker.js), one page at a time
   let paddleNext = 0;
   const paddleWaiting = new Map();
@@ -133,6 +134,35 @@ const BRIDGE = (() => {
     });
   }
 
+  // barcodes: a page's grey pixels to the next free worker (two, one on a small computer)
+  const barcodeQueue = [];
+  let barcoders = null;
+  function barcodePump() {
+    if (!barcoders) {
+      barcoders = Array.from({ length: CORES <= 4 ? 1 : 2 }, () => {
+        const w = new Worker("barcode-worker.js");
+        const finish = (settle) => {
+          const job = w.job;
+          w.job = null;
+          count("barcode reads", job.since);
+          settle(job);
+          barcodePump();
+        };
+        w.onmessage = (e) => finish((job) => (e.data.error ? job.reject(new Error(e.data.error)) : job.resolve(e.data.found)));
+        w.onerror = (e) => { if (w.job) finish((job) => job.reject(new Error(e.message || "the barcode reader stopped"))); };
+        return w;
+      });
+    }
+    for (const w of barcoders) {
+      if (w.job) continue;
+      const job = barcodeQueue.shift();
+      if (!job) return;
+      w.job = job;
+      job.since = performance.now();
+      w.postMessage({ grey: job.grey, width: job.width, height: job.height, formats: job.formats }, [job.grey.buffer]);
+    }
+  }
+
   // the reads asked for and not yet collected: ticket -> {owner, result}
   const tickets = new Map();
   let nextTicket = 1;
@@ -146,27 +176,27 @@ const BRIDGE = (() => {
     });
     return { ids, window: AHEAD };
   }
-  // a read, when it's done
-  function ocr_collect({ id }) {
+  // a page's barcodes, from its grey pixels as they are: a ticket, at once
+  function barcodes_submit({ formats, width, height }, blobs, owner) {
+    const result = new Promise((resolve, reject) => {
+      barcodeQueue.push({ grey: blobs[0], width, height, formats, owner, resolve, reject });
+      barcodePump();
+    });
+    result.catch(() => {});  // reported when it's collected
+    tickets.set(nextTicket, { owner, result });
+    return { id: nextTicket++ };
+  }
+  // a read (OCR's or a barcode search), when it's done
+  function collect({ id }) {
     const t = tickets.get(id);
     tickets.delete(id);
     if (!t) throw new Error("no such read");
     return t.result;
   }
-
-  // a page's barcodes, from its grey pixels as they are (no picture file made and read back)
-  async function barcodes({ formats, width, height }, blobs) {
-    if (!zxing) {
-      zxing = ZXingWASM;
-      zxing.prepareZXingModule({ overrides: { locateFile: (f) => `barcode/${f}` } });
-    }
-    const grey = blobs[0];
-    const rgba = new Uint8ClampedArray(4 * width * height);
-    const pixels = new Uint32Array(rgba.buffer);
-    for (let i = 0; i < grey.length; i++) pixels[i] = 0xff000000 | (grey[i] * 0x010101);
-    const found = await zxing.readBarcodes(new ImageData(rgba, width, height),
-                                           { formats, tryHarder: true, maxNumberOfSymbols: 32 });
-    return found.filter((r) => r.isValid).map((r) => r.position);
+  // a read no one will collect (a cleaning that stopped): its answer isn't kept
+  function drop({ id }) {
+    tickets.delete(id);
+    return null;
   }
 
   async function answer(channel, { kind, payload, blobs }) {
@@ -174,7 +204,8 @@ const BRIDGE = (() => {
     let result;
     const since = performance.now();
     try {
-      result = { ok: await ({ ocr_submit, ocr_collect, barcodes, ...handlers })[kind](JSON.parse(payload), blobs, channel) };
+      const calls = { ocr_submit, ocr_collect: collect, barcodes_submit, barcodes_collect: collect, barcodes_drop: drop, ...handlers };
+      result = { ok: await calls[kind](JSON.parse(payload), blobs, channel) };
     } catch (e) {
       result = { error: String(e) };
     }
@@ -192,7 +223,7 @@ const BRIDGE = (() => {
   // started are dropped, and nothing more is answered on its channel
   function forget(channel) {
     channel.dead = true;
-    for (const q of [tessQueue, paddleQueue, eitherQueue]) {
+    for (const q of [tessQueue, paddleQueue, eitherQueue, barcodeQueue]) {
       for (let i = q.length - 1; i >= 0; i--) if (q[i].owner === channel) q.splice(i, 1);
     }
     for (const [id, t] of tickets) if (t.owner === channel) tickets.delete(id);

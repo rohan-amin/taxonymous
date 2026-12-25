@@ -15,6 +15,7 @@ import shutil
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import barcode
 from . import ocr as ocr_mod
 from .detect import ProfileMatcher, pattern_hits
 from .files import write_json
@@ -170,7 +171,10 @@ def process(src: Path, ws: Workspace, matcher: ProfileMatcher, vault: Vault, ocr
     the review UI releases separately, on export."""
     # a second look, or the next cleaning (a box drawn, a detail added), reads again only what changed
     with ocr_mod.remember(reads_of(ws, ws.stem(Path(src)))):
-        return _process(src, ws, matcher, vault, ocr, release, progress)
+        try:
+            return _process(src, ws, matcher, vault, ocr, release, progress)
+        finally:
+            barcode.drop()  # reads started for a cleaning that stopped
 
 
 def _process(src: Path, ws: Workspace, matcher: ProfileMatcher, vault: Vault, ocr: bool,
@@ -290,7 +294,10 @@ def reverify(ws: Workspace, stem: str, matcher: ProfileMatcher, vault: Vault, oc
         old.unlink(missing_ok=True)
     overrides = Overrides.load(ws.overrides_path(stem))
     with ocr_mod.remember(reads_of(ws, stem)):  # pages with no spot cleared are the pixels checked last time
-        report = _verify(ws, stem, matcher, vault, overrides, [], ocr, None, progress)
+        try:
+            report = _verify(ws, stem, matcher, vault, overrides, [], ocr, None, progress)
+        finally:
+            barcode.drop()
     write_json(ws.outputs(stem)["report"], report.to_json())
     return report
 

@@ -479,7 +479,9 @@ const LANES = Number(new URL(location.href).searchParams.get("lanes")) || Math.m
   (navigator.hardwareConcurrency || 2) >= 12 ? 3 : (navigator.hardwareConcurrency || 2) >= 8 ? 2 : 1,
   Math.floor((navigator.deviceMemory || 8) / 4)));
 // ?profile: each job's time, by where it went, in the console (lane.py `_profiled`, BRIDGE.stats)
-const PROFILE = new URL(location.href).searchParams.has("profile");
+// (by step; ?profile=calls: by function)
+const PROFILE = new URL(location.href).searchParams.has("profile")
+  ? new URL(location.href).searchParams.get("profile") || "steps" : "";
 let home = null;
 const lanes = [];
 let loaded = null;

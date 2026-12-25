@@ -460,6 +460,7 @@ def verify(pdf: Path, matcher: ProfileMatcher, known: list[Known], txt: Path | N
             report.issues += [Issue("txt", k) for k in scanner.scan(text, fuzzy=True)]
         progress.start("checking", doc.page_count)
         passes = []
+        codes = []  # each page's barcodes, looked for while the page is read
 
         def pages():
             """Each page's text and barcode checks, then its picture for OCR: one render
@@ -470,8 +471,7 @@ def verify(pdf: Path, matcher: ProfileMatcher, known: list[Known], txt: Path | N
                 pix = _render(page, cleared.get(page.number, ()))
                 if page.number in cleared:
                     report.cleared.append(page.number + 1)
-                if barcode.in_pixmap(page, pix):  # one that still reads: whatever it holds is in the file
-                    report.issues.append(Issue("structure", "barcode", page.number + 1))
+                codes.append(barcode.in_pixmap_later(page, pix))
                 if page.get_images():
                     report.pictures.append(page.number + 1)
                 if not ocr:
@@ -505,6 +505,11 @@ def verify(pdf: Path, matcher: ProfileMatcher, known: list[Known], txt: Path | N
                     report.issues += [Issue("ocr", k, n, rects=where.get(k, [])) for k in sorted(found)]
             if n != doc.page_count:  # never a pass with a page unread
                 raise RuntimeError(f"{n} of {doc.page_count} pages were read")
+        if len(codes) != doc.page_count:
+            raise RuntimeError(f"{len(codes)} of {doc.page_count} pages were looked over for barcodes")
+        for n, found in enumerate(codes, 1):
+            if found():  # one that still reads: whatever it holds is in the file
+                report.issues.append(Issue("structure", "barcode", n))
     except Exception as e:  # anything unexpected is a failure, never a pass
         report.issues.append(Issue("error", type(e).__name__, detail=str(e)[:300]))
     report.passed = not report.issues

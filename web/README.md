@@ -39,8 +39,10 @@ that old install and unregisters itself.
   for one), so the page reads while the engine renders the next pages; a read that either
   engine may take (a text page's check) goes to whichever is free.
 - **`?profile`** on the app's address prints where each job's time went to the console: in
-  the engine (function names, calls, seconds) and in the page (reads by engine, barcodes).
-  Nothing of a document is in it.
+  the engine by step (`engine/steps.py`; `?profile=calls` by function) and in the page (reads
+  by engine, barcodes). Nothing of a document is in it.
+- **Barcodes** are looked for in workers of their own (`static/barcode-worker.js`), asked for
+  and collected like OCR, so the engine works on while a page is looked over.
 - **The vault** is held by the page and lent to one engine at a time, as the app's lanes
   share the vault file: a value gets the same label whichever engine sees it first.
 
@@ -70,3 +72,6 @@ After the speed pass of 2026-12-04 (an M4 Pro, one document at a time): 30 pages
 57 s → 18 s; the same with a logo on every page 74 s → 22 s; 10 scanned pages 46 s → 25 s;
 10 tilted scanned pages 63 s → 25 s. Scans now wait on the second engine (two reads a page,
 one at a time: about 1.2 s each on a graphics card, 6.7 s without one).
+
+After the second pass of 2026-12-25: 30 pages of text 18 s → 13 s, with a logo 22 s → 16 s;
+scans 25 s → 23 s.
